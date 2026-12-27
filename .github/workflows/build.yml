@@ -24,6 +24,17 @@ jobs:
             0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
           V=$(grep -oP 'define VERSION "\K[^"]+' firmware/src/main.cpp)
           echo "{\"version\":\"$V\",\"file\":\"coretastic-merged.bin\"}" > flasher/firmware.json
+      - name: Fertige Datei pruefen
+        run: |
+          python - <<'PY'
+          import struct
+          d = open('flasher/coretastic-merged.bin', 'rb').read()
+          assert d[0] == 0xE9 and d[0x10000] == 0xE9, 'Startbytes falsch'
+          assert struct.unpack('<H', d[0x1000C:0x1000E])[0] == 9, 'nicht fuer ESP32-S3'
+          assert d[0x8000:0x8002] == b'\xaa\x50', 'Partitionstabelle fehlt'
+          assert b'Coretastic Testfirmware' in d
+          print('Datei in Ordnung,', len(d), 'Bytes')
+          PY
       - uses: actions/upload-artifact@v4
         with: { name: coretastic-firmware, path: flasher/coretastic-merged.bin }
       - uses: actions/configure-pages@v5
