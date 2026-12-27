@@ -4,7 +4,7 @@ Ein Heltec WiFi LoRa 32 V3 hört MeshCore und Meshtastic im schnellen Wechsel. D
 
 - `firmware/` Testfirmware (PlatformIO). Bauen: `pio run -d firmware`
 - `flasher/` Web-Flasher (Chrome/Edge)
-- `app/` Android-App. Bauen: `app/build.sh`
+- `app/` Android-App. Bauen: `gradle :app:bundleRelease`
 - `.github/workflows/build.yml` baut die Firmware und veröffentlicht den Web-Flasher auf GitHub Pages
 
 ## Geprüft

@@ -3,3 +3,5 @@ app/out/
 .pio/
 flasher/coretastic-merged.bin
 flasher/firmware.json
+build/
+.gradle/

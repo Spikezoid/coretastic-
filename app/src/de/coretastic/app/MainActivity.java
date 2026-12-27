@@ -86,6 +86,7 @@ public final class MainActivity extends Activity implements Link.Listener {
         Button z = button("Zähler auf null"); z.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { link.send("reset"); link.send("status"); } });
         LinearLayout.LayoutParams zp = new LinearLayout.LayoutParams(-1, dp(48)); zp.topMargin = dp(12); rl.addView(z, zp);
         TextView hint = tv("Die Testfirmware empfängt nur. Senden kommt in einem späteren Schritt.", 14, MUT, false); hint.setPadding(0, dp(16), 0, 0); rl.addView(hint);
+        TextView ind = tv("Unabhängiges Projekt, nicht mit Meshtastic oder MeshCore verbunden.", 14, MUT, false); ind.setPadding(0, dp(8), 0, 0); rl.addView(ind);
         radio.addView(rl); body.addView(radio);
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -97,14 +98,14 @@ public final class MainActivity extends Activity implements Link.Listener {
     void begin() {
         ArrayList<String> need = new ArrayList<String>();
         String[] p = Build.VERSION.SDK_INT >= 31
-            ? new String[]{"android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"}
+            ? new String[]{"android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT"}
             : new String[]{"android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"};
         for (String x : p) if (checkSelfPermission(x) != PackageManager.PERMISSION_GRANTED) need.add(x);
         if (need.isEmpty()) go(); else requestPermissions(need.toArray(new String[0]), 1);
     }
     void go() { try { link.start(); } catch (SecurityException e) { onState("Bitte die Bluetooth-Berechtigung erlauben", false); } }
     @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {
-        for (int x : g) if (x != PackageManager.PERMISSION_GRANTED) { onState("Bitte Bluetooth und genauen Standort erlauben. Android verlangt beides für die Suche.", false); return; }
+        for (int x : g) if (x != PackageManager.PERMISSION_GRANTED) { onState(Build.VERSION.SDK_INT >= 31 ? "Bitte „Geräte in der Nähe“ erlauben. Sonst kann die App den Heltec nicht finden." : "Bitte den Standort erlauben. Diese Android-Version verlangt ihn für die Bluetooth-Suche.", false); return; }
         if (g.length > 0) go();
     }
 
