@@ -17,6 +17,9 @@ jobs:
           pip install meshtastic pycryptodome
           mkdir /tmp/t && javac -encoding UTF-8 -d /tmp/t app/src/de/coretastic/app/Proto.java app/test/T.java
           python3 app/test/vectors.py | java -Dfile.encoding=UTF-8 -cp /tmp/t T
+      - name: Flashen gegen nachgebauten Startlader testen
+        run: |
+          python3 app/test/flash_test.py
       - run: gradle --no-daemon :app:bundleRelease :app:assembleRelease
       - name: Unsignierte Dateien ablegen
         run: |

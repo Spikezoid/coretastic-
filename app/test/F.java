@@ -1,0 +1,5 @@
+import de.coretastic.app.Esp; import java.io.*; import java.net.*; import java.nio.file.*; import java.util.*;
+public class F { public static void main(String[] a) throws Exception {
+  final Socket s=new Socket("127.0.0.1",Integer.parseInt(a[0])); s.setTcpNoDelay(true); final List<String> log=new ArrayList<>();
+  Esp.Port p=new Esp.Port(){ public void write(byte[] d)throws IOException{s.getOutputStream().write(d);} public int read(byte[] b,int t)throws IOException{s.setSoTimeout(t);try{return Math.max(0,s.getInputStream().read(b));}catch(SocketTimeoutException e){return 0;}} public void baud(int b){log.add("baud"+b);} public void lines(boolean d,boolean r){log.add((d?"D":"-")+(r?"R":"-"));} public void pause(int ms)throws IOException{try{Thread.sleep(ms);}catch(Exception e){}} };
+  final int[] last={-1}; try { new Esp(p,(t,q)->{ if(q!=last[0]&&(q<0||q%25==0)){System.out.println(t+" "+q);last[0]=q;} }).flash(Files.readAllBytes(Paths.get(a[1]))); System.out.println("OK "+log);} catch(IOException e){System.out.println("FEHLER: "+e.getMessage());} s.close(); } }

@@ -17,13 +17,14 @@ import java.util.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-public final class MainActivity extends Activity implements Link.Listener {
+public final class MainActivity extends Activity implements Link.Listener, Flasher.Listener {
     static final int BG = 0xFF10181D, CARD = 0xFF1B272E, INK = 0xFFF0F4F6, MUT = 0xFFA3B2BB, CMC = 0xFF4FC3B5, CMT = 0xFFFFB35C;
 
     static final class Row { Proto.Msg m; long time; int rssi; float snr; int size; int heard = 1; }
 
     private Link link;
-    private TextView state; private Button btn; private Button[] tabs = new Button[3]; private int tab = 0;
+    private TextView state; private Button btn; private Flasher flasher; private ScrollView flash; private TextView flashMsg; private ProgressBar flashBar; private Button flashBtn;
+    private Button[] tabs = new Button[4]; private int tab = 0;
     private ListView list; private ScrollView radio; private TextView empty; private LinearLayout stats; private Button[] modes = new Button[3];
     private final ArrayList<Row> msgs = new ArrayList<Row>(), all = new ArrayList<Row>();
     private final HashMap<String, Row> byKey = new HashMap<String, Row>();
@@ -47,7 +48,7 @@ public final class MainActivity extends Activity implements Link.Listener {
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        link = new Link(getApplicationContext(), this);
+        link = new Link(getApplicationContext(), this); flasher = new Flasher(getApplicationContext(), this);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(BG); root.setFitsSystemWindows(true);
 
         LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL); head.setPadding(dp(16), dp(12), dp(16), dp(8));
@@ -60,11 +61,11 @@ public final class MainActivity extends Activity implements Link.Listener {
         root.addView(head);
 
         LinearLayout tb = new LinearLayout(this); tb.setPadding(dp(12), dp(4), dp(12), dp(8));
-        String[] tn = {"Nachrichten", "Pakete", "Funk"};
-        for (int i = 0; i < 3; i++) {
-            final int k = i; tabs[i] = button(tn[i]);
+        String[] tn = {"Nachrichten", "Pakete", "Funk", "Flashen"};
+        for (int i = 0; i < 4; i++) {
+            final int k = i; tabs[i] = button(tn[i]); tabs[i].setTextSize(13); tabs[i].setSingleLine(true); tabs[i].setPadding(dp(2), 0, dp(2), 0);
             tabs[i].setOnClickListener(new View.OnClickListener() { public void onClick(View v) { show(k); } });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1); lp.setMargins(dp(4), 0, dp(4), 0); tb.addView(tabs[i], lp);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), i == 0 ? 1.25f : 1); lp.setMargins(dp(3), 0, dp(3), 0); tb.addView(tabs[i], lp);
         }
         root.addView(tb);
 
@@ -88,6 +89,15 @@ public final class MainActivity extends Activity implements Link.Listener {
         TextView hint = tv("Die Testfirmware empfängt nur. Senden kommt in einem späteren Schritt.", 14, MUT, false); hint.setPadding(0, dp(16), 0, 0); rl.addView(hint);
         TextView ind = tv("Unabhängiges Projekt, nicht mit Meshtastic oder MeshCore verbunden.", 14, MUT, false); ind.setPadding(0, dp(8), 0, 0); rl.addView(ind);
         radio.addView(rl); body.addView(radio);
+        flash = new ScrollView(this); LinearLayout fl = new LinearLayout(this); fl.setOrientation(LinearLayout.VERTICAL); fl.setPadding(dp(16), dp(4), dp(16), dp(24));
+        fl.addView(tv("Firmware aufspielen", 18, INK, true));
+        TextView ft = tv("1. Heltec V3 per USB-Datenkabel an dieses Handy anschließen.\n2. Auf „Aufspielen“ tippen und den USB-Zugriff erlauben.\n3. Kabel bis zum Schluss stecken lassen.", 16, INK, false); ft.setLineSpacing(dp(4), 1); ft.setPadding(0, dp(10), 0, dp(12)); fl.addView(ft);
+        fl.addView(tv("Ersetzt die bisherige Firmware samt Schlüsseln und Einstellungen. Sichere sie vorher in der jeweiligen App.", 15, CMT, false));
+        flashBtn = button("Aufspielen"); mark(flashBtn, true); flashBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (link.active()) link.stop(); flasher.start(); } });
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-1, dp(52)); fp.topMargin = dp(16); fl.addView(flashBtn, fp);
+        flashBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); flashBar.setVisibility(View.INVISIBLE); fl.addView(flashBar, new LinearLayout.LayoutParams(-1, dp(28)));
+        flashMsg = tv("", 16, INK, false); flashMsg.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); fl.addView(flashMsg);
+        flash.addView(fl); body.addView(flash);
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         noStats(); show(0);
@@ -110,14 +120,18 @@ public final class MainActivity extends Activity implements Link.Listener {
     }
 
     void show(int k) {
-        tab = k; for (int i = 0; i < 3; i++) mark(tabs[i], i == k);
-        radio.setVisibility(k == 2 ? View.VISIBLE : View.GONE); list.setVisibility(k == 2 ? View.GONE : View.VISIBLE); refresh();
+        tab = k; for (int i = 0; i < 4; i++) mark(tabs[i], i == k);
+        radio.setVisibility(k == 2 ? View.VISIBLE : View.GONE); flash.setVisibility(k == 3 ? View.VISIBLE : View.GONE); list.setVisibility(k > 1 ? View.GONE : View.VISIBLE); refresh();
     }
     void refresh() {
         ad.notifyDataSetChanged();
-        boolean e = tab != 2 && cur().isEmpty();
+        boolean e = tab < 2 && cur().isEmpty();
         empty.setVisibility(e ? View.VISIBLE : View.GONE);
         empty.setText(!link.active() ? "Heltec einschalten und auf „Verbinden“ tippen." : tab == 0 ? "Noch keine öffentliche Nachricht gehört." : "Noch kein Paket gehört.");
+    }
+    @Override public void onFlash(String t, int p, boolean run, boolean ok) {
+        flashMsg.setText(t); flashMsg.setTextColor(run ? INK : ok ? CMC : CMT); flashBtn.setEnabled(!run); flashBtn.setAlpha(run ? .5f : 1);
+        flashBar.setVisibility(run || ok ? View.VISIBLE : View.INVISIBLE); flashBar.setIndeterminate(run && p < 0); if (p >= 0) flashBar.setProgress(p);
     }
     ArrayList<Row> cur() { return tab == 0 ? msgs : all; }
 
