@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coretastic Web-Flasher</title>
+<style>
+:root{--bg:#10181d;--card:#1b272e;--ink:#f0f4f6;--mut:#a3b2bb;--ac:#4fc3b5;--warn:#ffb35c;--line:#33434c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:32px 16px 64px}h1{font-size:30px;margin:0 0 4px}p{margin:0 0 14px}.m{color:var(--mut)}
+section{border-top:1px solid var(--line);padding:22px 0}h2{font-size:19px;margin:0 0 10px}
+button{font:inherit;font-weight:600;min-height:50px;padding:10px 22px;border:0;border-radius:10px;background:var(--ac);color:var(--bg);cursor:pointer;width:100%}
+button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+label{display:flex;gap:10px;align-items:flex-start;margin:0 0 16px}input[type=checkbox]{width:22px;height:22px;margin-top:2px;flex:none;accent-color:var(--ac)}
+progress{width:100%;height:14px;accent-color:var(--ac);margin-top:16px}#msg{margin:12px 0 0;min-height:1.5em}.bad{color:var(--warn)}.ok{color:var(--ac)}
+pre{background:#0a1014;padding:12px;border-radius:8px;overflow:auto;max-height:260px;font-size:13px;white-space:pre-wrap}ol{padding-left:22px;margin:0}li{margin-bottom:6px}summary{cursor:pointer;padding:8px 0}
+</style></head><body><main>
+<h1>Coretastic Web-Flasher</h1><p class="m">Testfirmware für den Heltec WiFi LoRa 32 V3. <span id="ver"></span></p>
+<section><h2>Vorbereiten</h2><ol><li>Heltec mit einem USB-Datenkabel anschließen.</li><li>Andere Programme schließen, die ihn benutzen, etwa den Meshtastic-Client.</li><li>Diese Seite in Chrome oder Edge öffnen.</li></ol></section>
+<section><h2>Aufspielen</h2>
+<label><input type="checkbox" id="erase" checked><span>Vorher alles löschen<br><span class="m">Nötig beim ersten Mal. Deine bisherige Firmware samt Schlüsseln und Einstellungen ist danach weg. Sichere sie vorher in der jeweiligen App.</span></span></label>
+<button id="go">Heltec auswählen und aufspielen</button>
+<progress id="bar" max="100" value="0" hidden></progress><p id="msg" role="status" aria-live="polite"></p></section>
+<section><details><summary>Eigene Datei verwenden</summary><p class="m">Eine vollständige Firmware-Datei (…-merged.bin), die ab Adresse 0 geschrieben wird.</p><input type="file" id="file" accept=".bin"></details>
+<details><summary>Es klappt nicht</summary><ol><li>Taste PRG halten, RST kurz drücken, PRG loslassen, dann erneut versuchen.</li><li>Anderes Kabel probieren. Manche Kabel laden nur.</li><li>Fehlt das Gerät in der Liste, den CP210x-Treiber von Silicon Labs installieren.</li></ol></details>
+<details><summary>Protokoll</summary><pre id="log"></pre></details></section>
+</main><script type="module">
+import {ESPLoader,Transport} from './esptool-js.js';
+const $=i=>document.getElementById(i),log=s=>{$('log').textContent+=s},say=(s,c='')=>{$('msg').textContent=s;$('msg').className=c};
+let info=null;
+try{const r=await fetch('firmware.json',{cache:'no-store'});if(r.ok){info=await r.json();$('ver').textContent='Version '+info.version}}catch(e){}
+if(!('serial' in navigator)){$('go').disabled=true;say('Dieser Browser kann das nicht. Bitte Chrome oder Edge verwenden.','bad')}
+else if(!info)say('Hier liegt noch keine Firmware bereit. Du kannst unten eine eigene Datei wählen.','bad');
+async function image(){const f=$('file').files[0];
+  if(f)return new Uint8Array(await f.arrayBuffer());
+  if(!info)throw new Error('Es ist noch keine Firmware hinterlegt.');
+  const r=await fetch(info.file+'?v='+info.version);if(!r.ok)throw new Error('Die Firmware ließ sich nicht laden.');return new Uint8Array(await r.arrayBuffer())}
+$('go').onclick=async()=>{let t=null;$('go').disabled=true;$('log').textContent='';
+  try{
+    let port;try{port=await navigator.serial.requestPort({filters:[{usbVendorId:0x10c4},{usbVendorId:0x303a}]})}catch(e){say('Kein Gerät ausgewählt.');return}
+    const img=await image();if(img[0]!==0xE9)throw new Error('Das ist keine vollständige ESP32-Firmware.');
+    say('Verbinde …');t=new Transport(port,false);
+    const l=new ESPLoader({transport:t,baudrate:460800,terminal:{clean(){},writeLine:s=>log(s+'\n'),write:s=>log(s)}});
+    const chip=await l.main();if(!/S3/.test(chip))throw new Error('Das ist kein Heltec V3 (gefunden: '+chip+').');
+    $('bar').hidden=false;$('bar').value=0;say($('erase').checked?'Lösche und schreibe … Bitte nicht abziehen.':'Schreibe … Bitte nicht abziehen.');
+    await l.writeFlash({fileArray:[{data:img,address:0}],flashMode:'keep',flashFreq:'keep',flashSize:'keep',eraseAll:$('erase').checked,compress:true,reportProgress:(i,w,n)=>{$('bar').value=100*w/n;say('Schreibe … '+Math.round(100*w/n)+' %')}});
+    await l.after('hard_reset');say('Fertig. Das Display zeigt jetzt „Coretastic Test“.','ok');
+  }catch(e){log('\n'+(e.stack||e));say((e.message||e)+' Siehe „Es klappt nicht“.','bad')}
+  finally{try{t&&await t.disconnect()}catch(e){}$('go').disabled=false}};
+</script></body></html>

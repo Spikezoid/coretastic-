@@ -1,0 +1,34 @@
+name: Firmware bauen und Web-Flasher veroeffentlichen
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.pages.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Logik testen
+        run: g++ -std=c++17 -O2 -o /tmp/t firmware/test/test_scan.cpp && /tmp/t
+      - run: pip install platformio "esptool<5"
+      - run: pio run -d firmware
+      - name: Dateien zusammenfuegen
+        run: |
+          B=firmware/.pio/build/heltec_v3
+          APP0=$(find ~/.platformio -name boot_app0.bin | head -1)
+          python -m esptool --chip esp32s3 merge_bin -o flasher/coretastic-merged.bin --flash_mode dio --flash_freq 80m --flash_size 8MB \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
+          V=$(grep -oP 'define VERSION "\K[^"]+' firmware/src/main.cpp)
+          echo "{\"version\":\"$V\",\"file\":\"coretastic-merged.bin\"}" > flasher/firmware.json
+      - uses: actions/upload-artifact@v4
+        with: { name: coretastic-firmware, path: flasher/coretastic-merged.bin }
+      - uses: actions/configure-pages@v5
+        with: { enablement: true }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: flasher }
+      - id: pages
+        uses: actions/deploy-pages@v4

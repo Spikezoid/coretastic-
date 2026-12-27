@@ -1,0 +1,5 @@
+app/out/
+*.keystore
+.pio/
+flasher/coretastic-merged.bin
+flasher/firmware.json
