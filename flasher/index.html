@@ -11,37 +11,81 @@ button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visi
 label{display:flex;gap:10px;align-items:flex-start;margin:0 0 16px}input[type=checkbox]{width:22px;height:22px;margin-top:2px;flex:none;accent-color:var(--ac)}
 progress{width:100%;height:14px;accent-color:var(--ac);margin-top:16px}#msg{margin:12px 0 0;min-height:1.5em}.bad{color:var(--warn)}.ok{color:var(--ac)}
 pre{background:#0a1014;padding:12px;border-radius:8px;overflow:auto;max-height:260px;font-size:13px;white-space:pre-wrap}ol{padding-left:22px;margin:0}li{margin-bottom:6px}summary{cursor:pointer;padding:8px 0}
+.b2{background:var(--card);color:var(--ink);margin-top:10px}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+dialog{max-width:min(480px,calc(100vw - 32px));background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px}dialog::backdrop{background:#000a}dialog p{white-space:pre-line}dialog button{margin-top:10px}#q button:not(:first-child){background:var(--bg);color:var(--ink)}
 </style></head><body><main>
-<h1>Coretastic Web-Flasher</h1><p class="m">Testfirmware für den Heltec WiFi LoRa 32 V3. <span id="ver"></span></p>
-<section><h2>Vorbereiten</h2><ol><li>Heltec mit einem USB-Datenkabel anschließen.</li><li>Andere Programme schließen, die ihn benutzen, etwa den Meshtastic-Client.</li><li>Diese Seite in Chrome oder Edge öffnen.</li></ol></section>
-<section><h2>Aufspielen</h2>
-<label><input type="checkbox" id="erase" checked><span>Vorher alles löschen<br><span class="m">Nötig beim ersten Mal. Deine bisherige Firmware samt Schlüsseln und Einstellungen ist danach weg. Sichere sie vorher in der jeweiligen App.</span></span></label>
-<button id="go">Heltec auswählen und aufspielen</button>
-<progress id="bar" max="100" value="0" hidden></progress><p id="msg" role="status" aria-live="polite"></p></section>
-<section><details><summary>Eigene Datei verwenden</summary><p class="m">Eine vollständige Firmware-Datei (…-merged.bin), die ab Adresse 0 geschrieben wird.</p><input type="file" id="file" accept=".bin"></details>
-<details><summary>Es klappt nicht</summary><ol><li>Taste PRG halten, RST kurz drücken, PRG loslassen, dann erneut versuchen.</li><li>Anderes Kabel probieren. Manche Kabel laden nur.</li><li>Fehlt das Gerät in der Liste, den CP210x-Treiber von Silicon Labs installieren.</li></ol></details>
+<h1>Coretastic Web-Flasher</h1><p class="m">Für Heltec V3, V4 und T114. <span id="ver"></span></p>
+<section><h2>Heltec V3 und V4</h2><ol><li>Heltec mit einem USB-Datenkabel anschließen.</li><li>Andere Programme schließen, die ihn benutzen.</li><li>Auf „Aufspielen“ klicken. Der Flasher bietet dir vorher eine Sicherung der jetzigen Firmware an.</li></ol><br>
+<button id="go">Aufspielen</button><button id="back" class="b2">Sicherung zurückspielen</button><input type="file" id="file" accept=".bin" class="sr" tabindex="-1" aria-label="Sicherung auswählen"></section>
+<section><h2>Heltec T114</h2><ol><li>T114 per USB anschließen und die Taste RST zweimal schnell drücken.</li><li>Es erscheint ein Laufwerk namens HT-n5262.</li><li>Auf den Knopf klicken und dieses Laufwerk auswählen.</li></ol><br>
+<button id="t114">Laufwerk wählen</button></section>
+<section><progress id="bar" max="1" value="0" hidden aria-label="Fortschritt"></progress><p id="msg" role="status" aria-live="polite"></p>
+<details><summary>Es klappt nicht</summary><ol><li>Taste PRG halten, RST kurz drücken, PRG loslassen, dann erneut versuchen.</li><li>Anderes Kabel probieren. Manche Kabel laden nur.</li><li>V3 fehlt in der Liste: den CP210x-Treiber von Silicon Labs installieren.</li><li>T114 ohne Knopf: <a id="uf2" href="coretastic-t114.uf2" download style="color:var(--ac)">Firmware laden</a>, vom Laufwerk die Datei CURRENT.UF2 als Sicherung auf den PC kopieren, dann die Firmware auf das Laufwerk ziehen.</li></ol></details>
 <details><summary>Protokoll</summary><pre id="log"></pre></details></section>
-</main><script type="module">
+<dialog id="dlg"><h2 id="dt"></h2><p id="dx"></p><div id="q"></div></dialog>
+</main><script src="spark-md5.js"></script><script type="module">
 import {ESPLoader,Transport} from './esptool-js.js';
-const $=i=>document.getElementById(i),log=s=>{$('log').textContent+=s},say=(s,c='')=>{$('msg').textContent=s;$('msg').className=c};
-let info=null;
-try{const r=await fetch('firmware.json',{cache:'no-store'});if(r.ok){info=await r.json();$('ver').textContent='Version '+info.version}}catch(e){}
-if(!('serial' in navigator)){$('go').disabled=true;say('Dieser Browser kann das nicht. Bitte Chrome oder Edge verwenden.','bad')}
-else if(!info)say('Hier liegt noch keine Firmware bereit. Du kannst unten eine eigene Datei wählen.','bad');
-async function image(){const f=$('file').files[0];
-  if(f)return new Uint8Array(await f.arrayBuffer());
-  if(!info)throw new Error('Es ist noch keine Firmware hinterlegt.');
-  const r=await fetch(info.file+'?v='+info.version);if(!r.ok)throw new Error('Die Firmware ließ sich nicht laden.');return new Uint8Array(await r.arrayBuffer())}
-$('go').onclick=async()=>{let t=null;$('go').disabled=true;$('log').textContent='';
+import {readAll,writeAll,esp32ok,kind,uf2ok} from './flow.js';
+const $=i=>document.getElementById(i),log=s=>{$('log').textContent+=s},say=(s,c='')=>{$('msg').textContent=s;$('msg').className=c},pct=(t,p)=>{$('bar').hidden=false;$('bar').value=p;say(t+' '+Math.round(100*p)+' %')};
+class Stop extends Error{constructor(){super('Abgebrochen. Am Heltec wurde nichts geändert.')}}
+const ask=(t,x,...b)=>new Promise(r=>{$('dt').textContent=t;$('dx').textContent=x;$('q').replaceChildren();let a=-1;
+  [...b,'Abbrechen'].forEach((s,i)=>{const e=document.createElement('button');e.textContent=s;e.onclick=()=>{a=i<b.length?i:-1;$('dlg').close()};$('q').append(e)});
+  $('dlg').onclose=()=>r(a);$('dlg').showModal()});
+let info=null;try{const r=await fetch('firmware.json',{cache:'no-store'});if(r.ok){info=await r.json();$('ver').textContent='Version '+info.version}}catch(e){}
+const serial='serial' in navigator,drive='showDirectoryPicker' in window;
+if(!serial){$('go').disabled=$('back').disabled=true;say('Dieser Browser kann das nicht. Bitte Chrome oder Edge verwenden.','bad')}
+if(!drive)$('t114').disabled=true;
+async function load(k){if(!info||!info[k])throw new Error('Es ist keine Firmware für dieses Gerät hinterlegt.');const r=await fetch(info[k]+'?v='+info.version);if(!r.ok)throw new Error('Die Firmware ließ sich nicht laden.');return new Uint8Array(await r.arrayBuffer())}
+async function wantBackup(extra){const a=await ask('Jetzige Firmware sichern?','Die Sicherung wird als Datei auf diesem Computer gespeichert. '+extra,'Sichern und aufspielen','Ohne Sicherung');
+  if(a<0)throw new Stop();if(a===0)return true;
+  if(await ask('Wirklich ohne Sicherung?','Die jetzige Firmware mit allen Schlüsseln und Einstellungen geht verloren.','Trotzdem überschreiben')!==0)throw new Stop();return false}
+async function failed(e){if(await ask('Sicherung fehlgeschlagen',(e.message||e)+'\n\nTrotzdem überschreiben? Die jetzige Firmware mit allen Schlüsseln und Einstellungen geht dann verloren.','Trotzdem überschreiben')!==0)throw new Stop()}
+/** Speichert und prueft die Datei. Ohne Dateidialog des Browsers bestaetigt der Nutzer den Download selbst. */
+async function store(name,data){
+  if('showSaveFilePicker' in window){
+    if(await ask('Sicherung speichern','Die Firmware ist ausgelesen und geprüft. Wähle jetzt, wo die Datei liegen soll.\n\nSie enthält auch geheime Schlüssel, gib sie also nicht weiter.','Speicherort wählen')!==0)throw new Error('Die Sicherung wurde nicht gespeichert.');
+    let h;try{h=await window.showSaveFilePicker({suggestedName:name})}catch(e){throw new Error('Die Sicherung wurde nicht gespeichert.')}
+    const w=await h.createWritable();await w.write(data);await w.close();
+    const b=new Uint8Array(await(await h.getFile()).arrayBuffer());
+    if(b.length!==data.length||SparkMD5.ArrayBuffer.hash(b.buffer)!==SparkMD5.ArrayBuffer.hash(data.slice().buffer))throw new Error('Die gespeicherte Datei ist nicht in Ordnung.');return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click();
+  if(await ask('Ist die Sicherung gespeichert?','Prüfe im Download-Ordner, ob die Datei „'+name+'“ vollständig da ist ('+data.length.toLocaleString('de')+' Byte).','Ja, weiter')!==0)throw new Error('Die Sicherung wurde nicht bestätigt.')}
+const stamp=()=>{const d=new Date(),z=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())+'_'+z(d.getHours())+'-'+z(d.getMinutes())};
+async function busy(f){for(const i of['go','back','t114'])$(i).disabled=true;$('log').textContent='';$('bar').hidden=true;
+  try{say(await f(),'ok')}catch(e){log('\n'+(e.stack||e));say((e.message||e)+(e instanceof Stop?'':' Siehe „Es klappt nicht“.'),'bad')}
+  finally{$('go').disabled=$('back').disabled=!serial;$('t114').disabled=!drive}}
+async function pick(){try{return await navigator.serial.requestPort({filters:[{usbVendorId:0x10c4},{usbVendorId:0x303a}]})}catch(e){throw new Stop()}}
+async function open(port){say('Verbinde …');const t=new Transport(port,false),v3=port.getInfo().usbVendorId===0x10c4;
+  const l=new ESPLoader({transport:t,baudrate:921600,terminal:{clean(){},writeLine:s=>log(s+'\n'),write:s=>log(s)}});
+  try{const chip=await l.main();if(!/S3/.test(chip))throw new Error('Das ist kein Heltec V3 oder V4 (gefunden: '+chip+').');
+    const size=1<<((await l.readFlashId())>>16&255);log('Speicher: '+size+'\n');return{t,l,v3,size}}catch(e){try{await t.disconnect()}catch(x){}throw e}}
+$('go').onclick=()=>busy(async()=>{
+  const port=await pick(),v3=port.getInfo().usbVendorId===0x10c4,img=await load(v3?'v3':'v4');if(!esp32ok(img))throw new Error('Die Firmware-Datei ist beschädigt.');
+  const save=await wantBackup('Das Auslesen dauert etwa '+(v3?'2 bis 4':'2 bis 6')+' Minuten.');
+  let c=await open(port);
   try{
-    let port;try{port=await navigator.serial.requestPort({filters:[{usbVendorId:0x10c4},{usbVendorId:0x303a}]})}catch(e){say('Kein Gerät ausgewählt.');return}
-    const img=await image();if(img[0]!==0xE9)throw new Error('Das ist keine vollständige ESP32-Firmware.');
-    say('Verbinde …');t=new Transport(port,false);
-    const l=new ESPLoader({transport:t,baudrate:460800,terminal:{clean(){},writeLine:s=>log(s+'\n'),write:s=>log(s)}});
-    const chip=await l.main();if(!/S3/.test(chip))throw new Error('Das ist kein Heltec V3 (gefunden: '+chip+').');
-    $('bar').hidden=false;$('bar').value=0;say($('erase').checked?'Lösche und schreibe … Bitte nicht abziehen.':'Schreibe … Bitte nicht abziehen.');
-    await l.writeFlash({fileArray:[{data:img,address:0}],flashMode:'keep',flashFreq:'keep',flashSize:'keep',eraseAll:$('erase').checked,compress:true,reportProgress:(i,w,n)=>{$('bar').value=100*w/n;say('Schreibe … '+Math.round(100*w/n)+' %')}});
-    await l.after('hard_reset');say('Fertig. Das Display zeigt jetzt „Coretastic Test“.','ok');
-  }catch(e){log('\n'+(e.stack||e));say((e.message||e)+' Siehe „Es klappt nicht“.','bad')}
-  finally{try{t&&await t.disconnect()}catch(e){}$('go').disabled=false}};
+    if(c.size!==(v3?8:16)<<20)throw new Error('Das Gerät hat '+(c.size>>20)+' MB Speicher. Das passt nicht zum Heltec '+(v3?'V3':'V4')+'. Es wurde nichts geändert.');
+    if(save)try{const d=await readAll(c.l,c.size,p=>pct('Sichere …',p));await store('Heltec-'+(v3?'V3':'V4')+'_'+stamp()+'_'+kind(d)+'.bin',d)}
+      catch(e){await failed(e);try{await c.t.disconnect()}catch(x){}c=await open(port)}
+    await writeAll(c.l,img,p=>pct('Schreibe … Bitte nicht abziehen.',p));await c.l.after('hard_reset');
+  }finally{try{await c.t.disconnect()}catch(e){}}
+  return 'Fertig. Das Display zeigt jetzt „Coretastic“ und eine PIN. Bleibt es dunkel, einmal RST drücken.'});
+$('back').onclick=()=>$('file').click();
+$('file').onchange=()=>{const f=$('file').files[0];$('file').value='';if(!f)return;busy(async()=>{
+  const img=new Uint8Array(await f.arrayBuffer());if(!esp32ok(img))throw new Error('Das ist keine vollständige Sicherung eines V3 oder V4.');
+  if(await ask('Sicherung zurückspielen?','Der ganze Speicher des Heltec wird durch die Datei „'+f.name+'“ ersetzt.','Heltec auswählen')!==0)throw new Stop();
+  const c=await open(await pick());
+  try{if(img.length!==c.size)throw new Error('Die Sicherung stammt von einem anderen Gerät. Es wurde nichts geändert.');
+    await writeAll(c.l,img,p=>pct('Schreibe … Bitte nicht abziehen.',p));await c.l.after('hard_reset')}finally{try{await c.t.disconnect()}catch(e){}}
+  return 'Fertig. Die Sicherung ist zurückgespielt. Bleibt das Display dunkel, einmal RST drücken.'})};
+$('t114').onclick=()=>busy(async()=>{
+  let dir;try{dir=await window.showDirectoryPicker({mode:'readwrite'})}catch(e){throw new Stop()}
+  const get=async n=>{try{return new Uint8Array(await(await(await dir.getFileHandle(n)).getFile()).arrayBuffer())}catch(e){return null}};
+  const inf=await get('INFO_UF2.TXT');if(!inf||!/n5262|t114/i.test(new TextDecoder().decode(inf)))throw new Error('Das ist nicht das Laufwerk des T114.');
+  const fw=await load('t114');if(!uf2ok(fw,true))throw new Error('Die Firmware-Datei ist beschädigt.');
+  if(await wantBackup('Beim T114 enthält sie nur das Programm. Einstellungen und Schlüssel liegen in einem Bereich, den Coretastic nicht überschreibt. Sichere sie zusätzlich in der jeweiligen App.'))
+    try{say('Sichere …');const d=await get('CURRENT.UF2');if(!d||!uf2ok(d,false))throw new Error('Die jetzige Firmware lässt sich nicht auslesen.');await store('Heltec-T114_'+stamp()+'.uf2',d)}catch(e){await failed(e)}
+  say('Schreibe …');const w=await(await dir.getFileHandle('coretastic.uf2',{create:true})).createWritable();await w.write(fw);
+  try{await w.close()}catch(e){log('Laufwerk getrennt: '+e)}
+  return 'Geschrieben. Zeigt das Display jetzt „Coretastic“, hat es geklappt. Sonst hilft der Weg unter „Es klappt nicht“.'});
 </script></body></html>

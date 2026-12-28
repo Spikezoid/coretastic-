@@ -1,20 +1,14 @@
-# Coretastic (Test 0.1.0)
+# Coretastic 0.3.0 (Test)
 
-Ein Heltec WiFi LoRa 32 V3 hört MeshCore und Meshtastic im schnellen Wechsel. Diese Testversion **empfängt nur** und zählt Pakete.
+Ein Heltec V3, V4 oder T114 hört MeshCore und Meshtastic im schnellen Wechsel. Die Android-App zeigt beide Netze und schreibt in deren öffentliche Kanäle.
 
-- `firmware/` Testfirmware (PlatformIO). Bauen: `pio run -d firmware`
-- `flasher/` Web-Flasher (Chrome/Edge)
-- `app/` Android-App. Bauen: `gradle :app:bundleRelease`
-- `.github/workflows/build.yml` baut die Firmware und veröffentlicht den Web-Flasher auf GitHub Pages
+- `firmware/` PlatformIO, `pio run -d firmware`
+- `flasher/` Web-Flasher (Chrome/Edge) mit Sicherung und Zurückspielen
+- `app/` Android-App, `gradle :app:bundleRelease`
 
-## Geprüft
-- Wechsellogik gegen einen simulierten Funkchip (`firmware/test/test_scan.cpp`)
-- Lesen und Entschlüsseln mit Prüfpaketen (`python3 app/test/vectors.py | java T`)
-- Firmware nur auf Schreib- und Typfehler geprüft, **noch nicht für den Heltec kompiliert oder darauf getestet**
-- App gebaut, **noch nicht auf einem Handy getestet**
+Die PIN zum Koppeln steht auf dem Display. Taste kurz: Betriebsart, lang: Zähler auf null.
+USB-Befehle (115200 Baud): `mode both|mc|mt`, `peak mc|mt 15..40`, `net mc|mt <kHz> <Bandbreite in 0,1 kHz> <SF>`, `reset`, `defaults`, `status`
 
-## Bedienung
-Taste PRG kurz: beide Netze / nur MeshCore / nur Meshtastic. Taste PRG lang: Zähler auf null.
-Befehle per USB (115200 Baud): `mode both|mc|mt`, `peak mc|mt 15..40`, `net mc|mt <MHz> <kHz> <SF>`, `reset`, `defaults`, `status`
+Geprüft ist alles nur gegen Nachbauten (`firmware/test`, `app/test`) und im Android-Emulator, noch nicht auf echter Hardware.
 
-Unabhängiges Projekt, nicht mit Meshtastic oder MeshCore verbunden. Enthält esptool-js (Apache-2.0).
+Unabhängiges Projekt, nicht mit Meshtastic oder MeshCore verbunden. Fremde Bestandteile: esptool-js und das darin enthaltene ESP32-S3-Hilfsprogramm von Espressif, SparkMD5, T114-Gerätedefinition aus MeshCore (MIT).
