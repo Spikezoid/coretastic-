@@ -1,6 +1,6 @@
 name: Android-App bauen
 on:
-  push: { branches: [main], paths: ['app/**', 'settings.gradle', '.github/workflows/app.yml'] }
+  push: { branches: [main, v0.3], paths: ['app/**', 'settings.gradle', '.github/workflows/app.yml'] }
   workflow_dispatch:
 permissions: { contents: write }
 jobs:
@@ -16,7 +16,7 @@ jobs:
         run: |
           pip install meshtastic pycryptodome
           mkdir /tmp/t && javac -encoding UTF-8 -d /tmp/t app/src/de/coretastic/app/Proto.java app/test/T.java
-          python3 app/test/vectors.py | java -Dfile.encoding=UTF-8 -cp /tmp/t T
+          python3 app/test/vectors.py | java -Dfile.encoding=UTF-8 -cp /tmp/t T /tmp/snd.txt && python3 app/test/send_check.py /tmp/snd.txt
       - name: Flashen gegen nachgebauten Startlader testen
         run: |
           python3 app/test/flash_test.py

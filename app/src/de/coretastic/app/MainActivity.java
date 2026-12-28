@@ -1,6 +1,8 @@
 package de.coretastic.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -20,9 +22,11 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity implements Link.Listener, Flasher.Listener {
     static final int BG = 0xFF10181D, CARD = 0xFF1B272E, INK = 0xFFF0F4F6, MUT = 0xFFA3B2BB, CMC = 0xFF4FC3B5, CMT = 0xFFFFB35C;
 
-    static final class Row { Proto.Msg m; long time; int rssi; float snr; int size; int heard = 1; }
+    static final class Row { Proto.Msg m; long time; int rssi; float snr; int size; int heard = 1; String sent; }
 
     private Link link;
+    private EditText edit; private Button netBtn, sendBtn; private TextView left; private LinearLayout compose; private int outNet = Proto.MC, rid = 0; private long nodeId = -1; private int hw = 43;
+    private final HashMap<Integer, Row> waiting = new HashMap<Integer, Row>(); private SharedPreferences prefs;
     private TextView state; private Button btn; private Flasher flasher; private ScrollView flash; private TextView flashMsg; private ProgressBar flashBar; private Button flashBtn;
     private Button[] tabs = new Button[4]; private int tab = 0;
     private ListView list; private ScrollView radio; private TextView empty; private LinearLayout stats; private Button[] modes = new Button[3];
@@ -48,6 +52,7 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        prefs = getSharedPreferences("coretastic", MODE_PRIVATE);
         link = new Link(getApplicationContext(), this); flasher = new Flasher(getApplicationContext(), this);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(BG); root.setFitsSystemWindows(true);
 
@@ -71,8 +76,20 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
 
         FrameLayout body = new FrameLayout(this);
         list = new ListView(this); list.setDivider(null); list.setSelector(android.R.color.transparent); list.setAdapter(ad); list.setPadding(dp(16), 0, dp(16), dp(16)); list.setClipToPadding(false);
-        body.addView(list);
-        empty = tv("", 16, MUT, false); empty.setGravity(Gravity.CENTER); empty.setPadding(dp(32), 0, dp(32), 0); body.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); body.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout lf = new FrameLayout(this); page.addView(lf, new LinearLayout.LayoutParams(-1, 0, 1)); lf.addView(list);
+        empty = tv("", 16, MUT, false); empty.setGravity(Gravity.CENTER); empty.setPadding(dp(32), 0, dp(32), 0); lf.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        compose = new LinearLayout(this); compose.setOrientation(LinearLayout.VERTICAL); compose.setPadding(dp(16), dp(8), dp(16), dp(10)); compose.setBackgroundColor(CARD);
+        LinearLayout c1 = new LinearLayout(this); c1.setGravity(Gravity.CENTER_VERTICAL);
+        netBtn = button(""); netBtn.setTextSize(14); netBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { outNet ^= 1; edited(); } });
+        c1.addView(netBtn, new LinearLayout.LayoutParams(dp(150), dp(48)));
+        left = tv("", 13, MUT, false); left.setGravity(Gravity.END); c1.addView(left, new LinearLayout.LayoutParams(0, -2, 1)); compose.addView(c1);
+        LinearLayout c2 = new LinearLayout(this); c2.setGravity(Gravity.CENTER_VERTICAL);
+        edit = new EditText(this); edit.setTextColor(INK); edit.setHintTextColor(MUT); edit.setTextSize(16); edit.setMaxLines(4); edit.setMinHeight(dp(48));
+        edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        edit.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence a, int b, int c, int d) { } public void onTextChanged(CharSequence a, int b, int c, int d) { } public void afterTextChanged(android.text.Editable e) { edited(); } });
+        c2.addView(edit, new LinearLayout.LayoutParams(0, -2, 1)); sendBtn = button("Senden"); sendBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { submit(); } });
+        c2.addView(sendBtn, new LinearLayout.LayoutParams(dp(96), dp(48))); compose.addView(c2); page.addView(compose);
         radio = new ScrollView(this); LinearLayout rl = new LinearLayout(this); rl.setOrientation(LinearLayout.VERTICAL); rl.setPadding(dp(16), dp(4), dp(16), dp(24));
         rl.addView(tv("Betriebsart", 16, INK, true));
         LinearLayout ml = new LinearLayout(this); ml.setPadding(0, dp(8), 0, dp(12));
@@ -86,21 +103,29 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
         stats = new LinearLayout(this); stats.setOrientation(LinearLayout.VERTICAL); rl.addView(stats);
         Button z = button("Zähler auf null"); z.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { link.send("reset"); link.send("status"); } });
         LinearLayout.LayoutParams zp = new LinearLayout.LayoutParams(-1, dp(48)); zp.topMargin = dp(12); rl.addView(z, zp);
-        TextView hint = tv("Die Testfirmware empfängt nur. Senden kommt in einem späteren Schritt.", 14, MUT, false); hint.setPadding(0, dp(16), 0, 0); rl.addView(hint);
+        Button nb = button("Meinen Namen ändern"); nb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { askName(false); } });
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, dp(48)); np.topMargin = dp(8); rl.addView(nb, np);
+        TextView hint = tv("Coretastic hält die in der EU erlaubten 10 % Sendezeit für beide Netze zusammen ein.", 14, MUT, false); hint.setPadding(0, dp(16), 0, 0); rl.addView(hint);
         TextView ind = tv("Unabhängiges Projekt, nicht mit Meshtastic oder MeshCore verbunden.", 14, MUT, false); ind.setPadding(0, dp(8), 0, 0); rl.addView(ind);
         radio.addView(rl); body.addView(radio);
         flash = new ScrollView(this); LinearLayout fl = new LinearLayout(this); fl.setOrientation(LinearLayout.VERTICAL); fl.setPadding(dp(16), dp(4), dp(16), dp(24));
         fl.addView(tv("Firmware aufspielen", 18, INK, true));
-        TextView ft = tv("1. Heltec V3 per USB-Datenkabel an dieses Handy anschließen.\n2. Auf „Aufspielen“ tippen und den USB-Zugriff erlauben.\n3. Kabel bis zum Schluss stecken lassen.", 16, INK, false); ft.setLineSpacing(dp(4), 1); ft.setPadding(0, dp(10), 0, dp(12)); fl.addView(ft);
-        fl.addView(tv("Ersetzt die bisherige Firmware samt Schlüsseln und Einstellungen. Sichere sie vorher in der jeweiligen App.", 15, CMT, false));
-        flashBtn = button("Aufspielen"); mark(flashBtn, true); flashBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (link.active()) link.stop(); flasher.start(); } });
+        TextView ft = tv("1. Heltec V3 oder V4 per USB-Datenkabel an dieses Handy anschließen.\n2. Auf „Aufspielen“ tippen und den USB-Zugriff erlauben.\n3. Kabel bis zum Schluss stecken lassen.", 16, INK, false); ft.setLineSpacing(dp(4), 1); ft.setPadding(0, dp(10), 0, dp(12)); fl.addView(ft);
+        fl.addView(tv("Ersetzt die bisherige Firmware samt Schlüsseln und Einstellungen. Die App bietet vorher eine Sicherung an.", 15, CMT, false));
+        flashBtn = button("Aufspielen"); mark(flashBtn, true); flashBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (link.active()) link.stop(); flasher.start(null); } });
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-1, dp(52)); fp.topMargin = dp(16); fl.addView(flashBtn, fp);
         flashBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); flashBar.setVisibility(View.INVISIBLE); fl.addView(flashBar, new LinearLayout.LayoutParams(-1, dp(28)));
         flashMsg = tv("", 16, INK, false); flashMsg.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); fl.addView(flashMsg);
+        Button back = button("Sicherung zurückspielen"); back.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            open(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream"), 2); } });
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(48)); bp.topMargin = dp(20); fl.addView(back, bp);
+        Button t1 = button("Heltec T114"); t1.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            ask("Heltec T114", "1. T114 per USB anschließen.\n2. Taste RST zweimal schnell drücken. Das Handy meldet dann einen USB-Speicher.\n3. Auf „Laufwerk wählen“ tippen und das Laufwerk HT-n5262 freigeben.\n\nNicht jedes Handy kann solche Laufwerke öffnen. Dann den Web-Flasher am PC verwenden.", new String[]{"Laufwerk wählen"}, new Flasher.Answer() { public void pick(int i) { if (i == 0) open(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 3); } }); } });
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(48)); tp.topMargin = dp(8); fl.addView(t1, tp);
         flash.addView(fl); body.addView(flash);
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        noStats(); show(0);
+        noStats(); edited(); show(0);
     }
 
     @Override protected void onDestroy() { link.stop(); super.onDestroy(); }
@@ -121,8 +146,69 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
 
     void show(int k) {
         tab = k; for (int i = 0; i < 4; i++) mark(tabs[i], i == k);
-        radio.setVisibility(k == 2 ? View.VISIBLE : View.GONE); flash.setVisibility(k == 3 ? View.VISIBLE : View.GONE); list.setVisibility(k > 1 ? View.GONE : View.VISIBLE); refresh();
+        radio.setVisibility(k == 2 ? View.VISIBLE : View.GONE); flash.setVisibility(k == 3 ? View.VISIBLE : View.GONE); page().setVisibility(k > 1 ? View.GONE : View.VISIBLE); compose.setVisibility(k == 0 ? View.VISIBLE : View.GONE); refresh();
     }
+    View page() { return (View) compose.getParent(); }
+    void open(Intent i, int code) { try { startActivityForResult(i, code); } catch (ActivityNotFoundException e) { onFlash("Dieses Handy hat keine passende Dateiauswahl.", -1, false, false); } }
+    @Override protected void onActivityResult(int code, int res, Intent d) {
+        if (res != RESULT_OK || d == null || d.getData() == null) return;
+        if (code == 2) { if (link.active()) link.stop(); flasher.start(d.getData()); } else if (code == 3) flasher.t114(d.getData());
+    }
+    @Override public void ask(String title, String text, String[] b, final Flasher.Answer a) {
+        if (isFinishing()) { a.pick(-1); return; }
+        final boolean[] done = {false};
+        AlertDialog.Builder q = new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton(b[0], new DialogInterface.OnClickListener() { public void onClick(DialogInterface x, int w) { done[0] = true; a.pick(0); } })
+            .setNegativeButton("Abbrechen", null).setOnDismissListener(new DialogInterface.OnDismissListener() { public void onDismiss(DialogInterface x) { if (!done[0]) { done[0] = true; a.pick(-1); } } });
+        if (b.length > 1) q.setNeutralButton(b[1], new DialogInterface.OnClickListener() { public void onClick(DialogInterface x, int w) { done[0] = true; a.pick(1); } });
+        q.show();
+    }
+
+    // ---------- Schreiben ----------
+    String myName() { return prefs.getString("name", ""); }
+    void askName(final boolean thenSend) {
+        final EditText e = new EditText(this); e.setText(myName()); e.setHint("z. B. Rufname"); e.setSingleLine(true); e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(20)});
+        FrameLayout f = new FrameLayout(this); f.setPadding(dp(20), 0, dp(20), 0); f.addView(e);
+        new AlertDialog.Builder(this).setTitle("Dein Name im Funk").setMessage("Er steht öffentlich an jeder Nachricht. Alle in Reichweite können ihn lesen.").setView(f).setNegativeButton("Abbrechen", null)
+            .setPositiveButton("Speichern", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                String n = e.getText().toString().replace(":", "").trim(); if (n.isEmpty()) return;
+                prefs.edit().putString("name", n).remove("intro").apply(); edited(); if (thenSend) submit();
+            } }).show();
+    }
+    int room() { String t = edit.getText().toString().trim(); return outNet == Proto.MC ? Proto.MAX_MC - Proto.utf(myName() + ": " + t).length : Proto.MAX_MT - Proto.utf(t).length; }
+    void edited() {
+        netBtn.setText(outNet == Proto.MC ? "MeshCore ⇄" : "Meshtastic ⇄"); netBtn.setTextColor(outNet == Proto.MC ? CMC : CMT); netBtn.setContentDescription("Senden über " + (outNet == Proto.MC ? "MeshCore" : "Meshtastic") + ", tippen zum Wechseln"); netBtn.setBackground(box(BG, 10));
+        int n = room(); boolean text = edit.getText().toString().trim().length() > 0, con = link.ready(), can = con && nodeId >= 0;
+        left.setText(n < 0 ? -n + " Zeichen zu lang" : text ? "noch " + n : "Öffentlicher Kanal"); left.setTextColor(n < 0 ? CMT : MUT);
+        edit.setHint(!con ? "Erst mit dem Heltec verbinden" : can ? "Nachricht an alle" : "Heltec braucht die neue Firmware"); edit.setEnabled(can);
+        boolean on = can && text && n >= 0; sendBtn.setEnabled(on); sendBtn.setAlpha(on ? 1 : .5f); mark(sendBtn, on);
+    }
+    void submit() {
+        String t = edit.getText().toString().trim(); if (t.isEmpty() || nodeId < 0 || !link.ready()) return;
+        if (myName().isEmpty()) { askName(true); return; }
+        if (room() < 0) return;
+        byte[] p; long now = System.currentTimeMillis();
+        if (outNet == Proto.MC) p = Proto.mcText(myName(), t, now / 1000);
+        else {
+            if (now - prefs.getLong("intro", 0) > 3 * 3600000L || prefs.getLong("introId", -1) != nodeId) {   // Name bekannt machen
+                transmit(Proto.MT, Proto.mtUser(nodeId, pid(), myName(), hw), null); prefs.edit().putLong("intro", now).putLong("introId", nodeId).apply();
+            }
+            p = Proto.mtText(nodeId, pid(), t);
+        }
+        Row r = new Row(); r.m = Proto.parse(outNet, p); r.time = now; r.heard = 0; r.sent = "wird gesendet …";
+        names.put(Proto.MT + String.format("!%08x", nodeId), myName());
+        byKey.put(r.m.key, r); insert(msgs, r); transmit(outNet, p, r); edit.setText(""); refresh(); list.setSelection(0);
+    }
+    static long pid() { return new java.security.SecureRandom().nextInt() & 0xFFFFFFFFL | 1; }
+    void transmit(int net, byte[] p, Row r) {
+        rid = rid % 255 + 1; if (r != null) waiting.put(rid, r);
+        byte[] b = new byte[3 + p.length]; b[0] = 'T'; b[1] = (byte) net; b[2] = (byte) rid; System.arraycopy(p, 0, b, 3, p.length); link.send(b);
+    }
+    void result(int id, int code) {
+        Row r = waiting.remove(id); if (r == null) return;
+        String[] t = {"gesendet", "nicht gesendet: Kanal dauernd belegt", "nicht gesendet: Sendezeit für diese Stunde verbraucht", "nicht gesendet: Funkfehler", "nicht gesendet: zu viele Nachrichten auf einmal", "nicht gesendet: Frequenz nicht erlaubt"};
+        r.sent = code < t.length ? t[code] : "nicht gesendet"; refresh();
+    }
+
     void refresh() {
         ad.notifyDataSetChanged();
         boolean e = tab < 2 && cur().isEmpty();
@@ -135,10 +221,11 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
     }
     ArrayList<Row> cur() { return tab == 0 ? msgs : all; }
 
-    @Override public void onState(String s, boolean c) { state.setText(s); state.setTextColor(c ? CMC : MUT); btn.setText(link.active() ? "Trennen" : "Verbinden"); if (!c) noStats(); refresh(); }
+    @Override public void onState(String s, boolean c) { state.setText(s); state.setTextColor(c ? CMC : MUT); btn.setText(link.active() ? "Trennen" : "Verbinden"); if (!c) { noStats(); nodeId = -1; for (Row r : waiting.values()) r.sent = "unklar, Verbindung getrennt"; waiting.clear(); } edited(); refresh(); }
 
     @Override public void onFrame(byte[] f) {
         if (f[0] == 'S') { try { status(new JSONObject(new String(f, 1, f.length - 1, StandardCharsets.UTF_8))); } catch (Exception ignored) { } return; }
+        if (f[0] == 'R' && f.length >= 3) { result(f[1] & 255, f[2] & 255); return; }
         if (f[0] != 'P' || f.length < 13) return;
         int uid = (f[8] & 255) << 24 | (f[9] & 255) << 16 | (f[10] & 255) << 8 | (f[11] & 255);
         if (!seen.add(uid)) return;                       // schon ueber den Verlauf bekommen
@@ -151,7 +238,7 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
         Row r = new Row(); r.m = Proto.parse(net, raw); r.rssi = rssi; r.snr = snr; r.size = raw.length; r.time = time;
         if (r.m.name != null && r.m.from != null) names.put(net + r.m.from, r.m.name);
         Row old = byKey.get(r.m.key);
-        if (old != null) { old.heard++; if (rssi > old.rssi) { old.rssi = rssi; old.snr = snr; } return; }
+        if (old != null) { old.heard++; if (rssi > old.rssi || old.rssi == 0) { old.rssi = rssi; old.snr = snr; } return; }
         byKey.put(r.m.key, r); insert(all, r); if (r.m.text != null) insert(msgs, r);
         if (all.size() > 500) { Row x = all.remove(all.size() - 1); if (x.m.text == null) byKey.remove(x.m.key); }
         if (msgs.size() > 500) { Row x = msgs.remove(msgs.size() - 1); byKey.remove(x.m.key); }
@@ -163,6 +250,7 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
     void status(JSONObject j) throws Exception {
         int mode = j.getInt("mode"); int[] mv = {3, 1, 2};
         for (int i = 0; i < 3; i++) { modes[i].setEnabled(true); modes[i].setAlpha(1); mark(modes[i], mv[i] == mode); }
+        hw = j.optInt("hw", 43); long id = j.optLong("id", -1); if (id != nodeId) { nodeId = id; edited(); }
         stats.removeAllViews();
         int rad = j.getInt("radio");
         if (rad != 1) stats.addView(tv(rad == 0 ? "Funkchip startet …" : "Funkchip meldet Fehler " + rad, 16, CMT, true));
@@ -170,13 +258,14 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
         line(g, "Beide Netze geprüft in", String.format(Locale.GERMANY, "%.0f ms", j.getDouble("cyc")));
         long up = j.getLong("up"); line(g, "Heltec läuft seit", up / 3600 + " h " + (up / 60 % 60) + " min");
         line(g, "Funkfehler", "" + j.getLong("err"));
+        if (j.has("sent")) { line(g, "Gesendet", "" + j.getLong("sent")); line(g, "Sendezeit in 60 min", String.format(Locale.GERMANY, "%.1f von 360 s", j.getLong("air") / 1000.0)); }
         JSONArray n = j.getJSONArray("n");
         for (int i = 0; i < 2; i++) {
             JSONObject o = n.getJSONObject(i); LinearLayout c = card(i == 0 ? CMC : CMT, i == 0 ? "MeshCore" : "Meshtastic");
             line(c, "Pakete empfangen", "" + o.getLong("ok")); line(c, "Beschädigt", "" + o.getLong("crc"));
             line(c, "Signal erkannt", "" + o.getLong("det")); line(c, "Fehlalarme", "" + o.getLong("fa"));
-            line(c, "Frequenz", String.format(Locale.GERMANY, "%.3f MHz", o.getDouble("f")));
-            line(c, "Bandbreite / Spreizfaktor", String.format(Locale.GERMANY, "%.1f kHz / %d", o.getDouble("bw"), o.getInt("sf")));
+            line(c, "Frequenz", String.format(Locale.GERMANY, "%.3f MHz", o.getDouble("f") > 10000 ? o.getDouble("f") / 1000 : o.getDouble("f")));
+            line(c, "Bandbreite / Spreizfaktor", String.format(Locale.GERMANY, "%.1f kHz / %d", j.has("id") ? o.getDouble("bw") / 10 : o.getDouble("bw"), o.getInt("sf")));
         }
     }
     LinearLayout card(int col, String title) {
@@ -201,6 +290,7 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
                 c.addView(tv(who + "  ·  " + r.m.detail, 14, MUT, false));
                 TextView x = tv(r.m.text, 17, INK, false); x.setPadding(0, dp(3), 0, dp(4)); c.addView(x);
             } else c.addView(tv(r.m.kind + (who == null ? "" : "  ·  " + who) + (r.m.detail.length() == 0 ? "" : "  ·  " + r.m.detail), 16, INK, false));
+            if (r.sent != null) { c.addView(tv(r.sent + (r.heard > 0 ? "  ·  " + r.heard + "-mal weitergeleitet gehört" : ""), 13, r.sent.startsWith("nicht") || r.sent.startsWith("unklar") ? CMT : CMC, false)); return o; }
             c.addView(tv(r.rssi + " dBm" + (r.m.hops < 0 ? "" : r.m.hops == 0 ? "  ·  direkt" : "  ·  " + r.m.hops + (r.m.hops == 1 ? " Sprung" : " Sprünge")) + (r.heard > 1 ? "  ·  " + r.heard + "-mal gehört" : ""), 13, MUT, false));
             return o;
         }

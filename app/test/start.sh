@@ -13,5 +13,6 @@ P
 ); [ -n "$P" ] && adb shell input tap $P && sleep 2 || echo "NICHT GEFUNDEN: $1" | tee -a /tmp/shots/log.txt; }
 shot() { adb exec-out screencap -p > /tmp/shots/$1.png; }
 shot 1-nachrichten; tap Pakete; shot 2-pakete; tap Funk; shot 3-funk; tap Flashen; shot 4-flashen; tap Aufspielen; shot 5-aufspielen; tap Nachrichten; tap Verbinden; shot 6-verbinden
+tap "Allow"; tap Flashen; tap "Heltec T114"; shot 7-t114; tap ABBRECHEN; tap Abbrechen; tap Funk; tap "Meinen Namen ändern"; shot 8-name
 adb logcat -d -b crash > /tmp/shots/crash.txt; adb shell pidof de.coretastic.app >> /tmp/shots/log.txt
 ! grep -q de.coretastic.app /tmp/shots/crash.txt

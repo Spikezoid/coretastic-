@@ -162,10 +162,11 @@ public final class Proto {
         try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(b)).toString(); }
         catch (CharacterCodingException e) { return null; }
     }
-    static byte[] aes(String mode, byte[] key, IvParameterSpec iv, byte[] d) {
+    static byte[] aes(String mode, byte[] key, IvParameterSpec iv, byte[] d) { return crypt(mode, key, iv, d, Cipher.DECRYPT_MODE); }
+    static byte[] crypt(String mode, byte[] key, IvParameterSpec iv, byte[] d, int dir) {
         try {
             Cipher c = Cipher.getInstance(mode);
-            if (iv == null) c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES")); else c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), iv);
+            if (iv == null) c.init(dir, new SecretKeySpec(key, "AES")); else c.init(dir, new SecretKeySpec(key, "AES"), iv);
             return c.doFinal(d);
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
@@ -186,6 +187,47 @@ public final class Proto {
         for (int i = 0; i < r.length; i++) r[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
         return r;
     }
+
+    // ---- Senden ----
+    public static final int MAX_MC = 160, MAX_MT = 180;
+    static byte[] utf(String s) { return s.getBytes(StandardCharsets.UTF_8); }
+
+    /** Nachricht in den oeffentlichen MeshCore-Kanal. Name und Text zusammen hoechstens MAX_MC Byte. */
+    public static byte[] mcText(String name, String text, long unix) {
+        byte[] t = utf(name + ": " + text);
+        if (t.length > MAX_MC) throw new IllegalArgumentException();
+        byte[] c = new byte[(5 + t.length + 15) / 16 * 16];
+        System.arraycopy(new byte[]{(byte) unix, (byte) (unix >> 8), (byte) (unix >> 16), (byte) (unix >> 24), 0}, 0, c, 0, 5);
+        System.arraycopy(t, 0, c, 5, t.length);
+        c = crypt("AES/ECB/NoPadding", MC_KEY, null, c, Cipher.ENCRYPT_MODE);
+        byte[] m = hmac(Arrays.copyOf(MC_KEY, 32), c), r = new byte[5 + c.length];
+        r[0] = 5 << 2 | 1; r[1] = 0; r[2] = sha(MC_KEY)[0]; r[3] = m[0]; r[4] = m[1];
+        System.arraycopy(c, 0, r, 5, c.length); return r;
+    }
+    public static byte[] mtText(long from, long id, String text) {
+        byte[] t = utf(text); if (t.length > MAX_MT) throw new IllegalArgumentException();
+        return mt(from, id, 1, t);
+    }
+    /** Vorstellung, damit andere Meshtastic-Geraete den Namen statt einer Nummer zeigen. */
+    public static byte[] mtUser(long from, long id, String name, int hw) {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        field(o, 1, utf(String.format("!%08x", from))); field(o, 2, utf(fit(name, 36))); field(o, 3, utf(fit(name, 4))); o.write(5 << 3); num(o, hw);
+        return mt(from, id, 4, o.toByteArray());
+    }
+    private static byte[] mt(long from, long id, int port, byte[] payload) {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        o.write(1 << 3); num(o, port); field(o, 2, payload); o.write(9 << 3); num(o, 0);
+        byte[] h = new byte[16], iv = new byte[16];
+        for (int i = 0; i < 4; i++) { h[i] = (byte) 0xFF; h[4 + i] = (byte) (from >> 8 * i); h[8 + i] = (byte) (id >> 8 * i); }
+        h[12] = 3 << 5 | 3; h[13] = 8; h[14] = 0; h[15] = (byte) from;
+        System.arraycopy(h, 8, iv, 0, 4); System.arraycopy(h, 4, iv, 8, 4);
+        byte[] c = crypt("AES/CTR/NoPadding", MT_KEY, new IvParameterSpec(iv), o.toByteArray(), Cipher.ENCRYPT_MODE), r = Arrays.copyOf(h, 16 + c.length);
+        System.arraycopy(c, 0, r, 16, c.length); return r;
+    }
+    private static void field(java.io.ByteArrayOutputStream o, int n, byte[] d) { o.write(n << 3 | 2); num(o, d.length); o.write(d, 0, d.length); }
+    private static void num(java.io.ByteArrayOutputStream o, int v) { while (v > 127) { o.write(v & 127 | 128); v >>>= 7; } o.write(v); }
+    /** Kuerzt auf n Byte, ohne ein Zeichen zu zerschneiden. */
+    static String fit(String s, int n) { while (utf(s).length > n) s = s.substring(0, s.offsetByCodePoints(s.length(), -1)); return s; }
 
     /** Setzt Bluetooth-Haeppchen wieder zusammen: [Nr][Teil<<4 | Anzahl][Daten...] */
     public static final class Joiner {

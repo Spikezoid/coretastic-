@@ -2,7 +2,7 @@ package de.coretastic.app;
 
 import android.bluetooth.*;
 import android.bluetooth.le.*;
-import android.content.Context;
+import android.content.*;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
@@ -24,7 +24,7 @@ final class Link {
     private final Handler h = new Handler(Looper.getMainLooper());
     private BluetoothLeScanner scanner; private BluetoothGatt gatt; private BluetoothGattCharacteristic rx;
     private Proto.Joiner join = new Proto.Joiner();
-    private final ArrayDeque<String> out = new ArrayDeque<String>(); private boolean busy, ready, want, discovering;
+    private final ArrayDeque<byte[]> out = new ArrayDeque<byte[]>(); private boolean busy, ready, want, discovering, up; private BroadcastReceiver bondRec; private int fails;
 
     Link(Context c, Listener li) { ctx = c; l = li; }
     boolean active() { return want; }
@@ -37,7 +37,7 @@ final class Link {
     void start() {
         BluetoothAdapter a = adapter();
         if (a == null || !a.isEnabled()) { l.onState("Bitte Bluetooth einschalten", false); return; }
-        want = true; scan(a);
+        want = true; fails = 0; scan(a);
     }
 
     private void scan(BluetoothAdapter a) {
@@ -70,9 +70,9 @@ final class Link {
 
     private void connect(BluetoothDevice d) {
         l.onState("Verbinde …", false);
-        join = new Proto.Joiner(); out.clear(); busy = false; ready = false; discovering = false;
+        join = new Proto.Joiner(); out.clear(); busy = false; ready = false; discovering = false; up = false;
         gatt = d.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE);
-        h.postDelayed(connEnd, 20000);
+        h.postDelayed(connEnd, 90000);                      // Zeit fuer die PIN-Eingabe
     }
     private final Runnable connEnd = new Runnable() { public void run() { if (!ready) { stop(); l.onState("Verbindung klappt nicht. Bitte noch einmal versuchen.", false); } } };
 
@@ -81,13 +81,34 @@ final class Link {
     }
     private void drop() {
         h.removeCallbacks(connEnd); h.removeCallbacks(discover); ready = false; rx = null;
+        if (bondRec != null) { try { ctx.unregisterReceiver(bondRec); } catch (Exception ignored) { } bondRec = null; }
         if (gatt != null) { try { gatt.disconnect(); gatt.close(); } catch (Exception ignored) { } gatt = null; }
     }
 
-    void send(String cmd) { if (!ready) return; out.add(cmd); pump(); }
+    void send(String cmd) { send(cmd.getBytes(StandardCharsets.UTF_8)); }
+    void send(byte[] d) { if (!ready) return; out.add(d); pump(); }
+    boolean ready() { return ready; }
+
+    /** Der Heltec verlangt eine Kopplung mit der PIN vom Display. */
+    private void pair(final BluetoothGatt g) {
+        final BluetoothDevice d = g.getDevice();
+        if (d.getBondState() == BluetoothDevice.BOND_BONDED) { next(g); return; }
+        l.onState("Bitte die PIN vom Heltec-Display eingeben", false);
+        bondRec = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) {
+            BluetoothDevice e = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+            if (g != gatt || e == null || !e.equals(d)) return;
+            int st = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, 0), old = i.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, 0);
+            if (st == BluetoothDevice.BOND_BONDED) next(g);
+            else if (st == BluetoothDevice.BOND_NONE && old == BluetoothDevice.BOND_BONDING) { stop(); l.onState("Die Kopplung hat nicht geklappt. Stimmt die PIN?", false); }
+        } };
+        IntentFilter f = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(bondRec, f, Context.RECEIVER_EXPORTED); else ctx.registerReceiver(bondRec, f);
+        d.createBond();
+    }
+    private void next(BluetoothGatt g) { if (up) return; up = true; if (!g.requestMtu(517)) discover.run(); else h.postDelayed(discover, 2500); }
     private void pump() {
         if (busy || out.isEmpty() || gatt == null || rx == null) return;
-        rx.setValue(out.peek().getBytes(StandardCharsets.UTF_8));
+        rx.setValue(out.peek());
         rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
         if (gatt.writeCharacteristic(rx)) { out.poll(); busy = true; }
         else h.postDelayed(new Runnable() { public void run() { pump(); } }, 200);
@@ -100,10 +121,12 @@ final class Link {
     private final BluetoothGattCallback cb = new BluetoothGattCallback() {
         @Override public void onConnectionStateChange(final BluetoothGatt g, int st, final int now) { h.post(new Runnable() { public void run() {
             if (g != gatt) return;
-            if (now == BluetoothProfile.STATE_CONNECTED) { if (!g.requestMtu(517)) discover.run(); else h.postDelayed(discover, 2500); }
+            if (now == BluetoothProfile.STATE_CONNECTED) pair(g);
             else if (now == BluetoothProfile.STATE_DISCONNECTED) {
-                drop();
-                if (want) { l.onState("Verbindung verloren, suche neu …", false); h.postDelayed(new Runnable() { public void run() { if (want && gatt == null && scanner == null) start(); } }, 1500); }
+                boolean was = ready, bonded = g.getDevice().getBondState() == BluetoothDevice.BOND_BONDED;
+                fails = was ? 0 : fails + 1; drop();
+                if (want && fails >= 4) { want = false; l.onState(bonded ? "Verbindung abgelehnt. Bitte „Coretastic“ in den Bluetooth-Einstellungen des Handys entkoppeln und neu verbinden." : "Verbindung klappt nicht. Bitte noch einmal versuchen.", false); return; }
+                if (want) { l.onState("Verbindung verloren, suche neu …", false); h.postDelayed(new Runnable() { public void run() { BluetoothAdapter a = adapter(); if (want && gatt == null && scanner == null && a != null && a.isEnabled()) scan(a); } }, 1500); }
             }
         } }); }
         @Override public void onMtuChanged(final BluetoothGatt g, int mtu, int st) { h.post(new Runnable() { public void run() { if (g == gatt) { h.removeCallbacks(discover); discover.run(); } } }); }

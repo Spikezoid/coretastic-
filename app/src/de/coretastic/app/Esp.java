@@ -2,6 +2,7 @@ package de.coretastic.app;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.zip.Deflater;
@@ -14,63 +15,133 @@ public final class Esp {
         void baud(int b) throws IOException;
         void lines(boolean dtr, boolean rts) throws IOException;
         void pause(int ms) throws IOException;
+        boolean jtag();                                          // true = USB direkt im Chip (V4), false = CP2102 (V3)
     }
     public interface Progress { void at(String text, int percent); }
     public static final class Problem extends IOException { public Problem(String s) { super(s); } }
 
-    static final int BLOCK = 0x400, FAST = 460800;
-    private final Port p; private final Progress pr;
-    private final byte[] in = new byte[4096]; private int inPos, inLen;
+    static final int BLOCK = 0x4000, FAST = 921600, CHUNK = 0x40000;
+    private final Port p; private final Progress pr; private final byte[] stub;
+    private final byte[] in = new byte[16384]; private int inPos, inLen;
     private long lastVal;
-    public Esp(Port port, Progress progress) { p = port; pr = progress; }
+    /** stub: Hilfsprogramm von Espressif (assets/stub_s3.bin), laeuft nur im Arbeitsspeicher des Chips. */
+    public Esp(Port port, byte[] stubFile, Progress progress) { p = port; stub = stubFile; pr = progress; }
 
     /** Prueft, ob die Datei eine vollstaendige ESP32-S3-Firmware ab Adresse 0 ist. */
     public static void check(byte[] f) throws Problem {
-        if (f == null || f.length < 0x10010 || f.length > 8 * 1024 * 1024 || (f[0] & 255) != 0xE9 || (f[0x10000] & 255) != 0xE9
-            || (f[12] & 255) != 9 || (f[0x1000C] & 255) != 9 || (f[0x8000] & 255) != 0xAA || (f[0x8001] & 255) != 0x50)
-            throw new Problem("Die Firmware-Datei ist beschädigt oder passt nicht zum Heltec V3.");
+        if (f == null || f.length < 0x10010 || f.length > 16 * 1024 * 1024 || (f[0] & 255) != 0xE9 || (f[12] & 255) != 9 || (f[0x8000] & 255) != 0xAA || (f[0x8001] & 255) != 0x50)
+            throw new Problem("Die Datei ist beschädigt oder keine vollständige Firmware für dieses Gerät.");
     }
 
-    public void flash(byte[] img) throws IOException {
-        check(img);
+    /** Verbindet, startet das Hilfsprogramm und liefert die Groesse des Speichers in Byte. */
+    public int open() throws IOException {
         pr.at("Verbinde mit dem Heltec …", -1);
         connect();
-        byte[] si = command(0x14, new byte[0], 0, 3000, 20);
-        if (le(si, 12) != 9) throw new Problem("Das ist kein ESP32-S3. Bitte nur den Heltec V3 anschließen.");
-        command(0x0D, new byte[8], 0, 3000, 0);                                       // Flash anbinden
-        command(0x0B, words(0, 8 * 1024 * 1024, 0x10000, 0x1000, 0x100, 0xFFFF), 0, 3000, 0);
-        command(0x0F, words(FAST, 0), 0, 3000, 0);
-        p.baud(FAST); p.pause(50); drain();
+        if (le(command(0x14, new byte[0], 0, 3000, 20), 12) != 9) throw new Problem("Das ist kein Heltec V3 oder V4.");
+        if (p.jtag()) {                                                               // Wachhunde abschalten, sonst startet der Chip mittendrin neu
+            reg(0x600080B0, 0x50D83AA1); reg(0x60008098, 0); reg(0x600080B0, 0);
+            reg(0x600080B8, 0x8F1D312A); reg(0x600080B4, (int) (reg(0x600080B4) | 0x80000000L)); reg(0x600080B8, 0);
+        }
+        command(0x0D, new byte[8], 0, 3000, 0);
+        int at = 20;
+        for (int k = 0; k < 2; k++) {
+            int start = (int) le(stub, 4 + 8 * k), len = (int) le(stub, 8 + 8 * k), step = 0x1800, n = (len + step - 1) / step;
+            command(0x05, words(len, n, step, start), 0, 5000, 0);
+            for (int i = 0; i < n; i++) data(0x07, Arrays.copyOfRange(stub, at + i * step, at + Math.min(len, (i + 1) * step)), i, 5000);
+            at += len;
+        }
+        command(0x06, words(0, (int) le(stub, 0)), 0, 3000, 0);
+        long end = System.nanoTime() + 3000000000L; byte[] r;
+        do r = frame(end); while (!Arrays.equals(r, new byte[]{'O', 'H', 'A', 'I'}));
+        if (!p.jtag()) { command(0x0F, words(FAST, 115200), 0, 3000, 0); p.baud(FAST); p.pause(50); drain(); }
+        int size = flashSize();
+        command(0x0B, words(0, size, 0x10000, 0x1000, 0x100, 0xFFFF), 0, 3000, 0);
+        return size;
+    }
 
+    private long reg(int a) throws IOException { command(0x0A, words(a), 0, 3000, 0); return lastVal; }
+    private void reg(int a, int v) throws IOException { command(0x09, words(a, v, -1, 0), 0, 3000, 0); }
+    private int flashSize() throws IOException {
+        int b = 0x60002000; long usr = reg(b + 0x18), usr2 = reg(b + 0x20);
+        reg(b + 0x28, 23); reg(b + 0x18, 0x90000000); reg(b + 0x20, 0x7000009F); reg(b + 0x58, 0); reg(b, 1 << 18);
+        for (int i = 0; (reg(b) & (1 << 18)) != 0; i++) if (i > 20) throw new Problem("Der Speicherbaustein antwortet nicht.");
+        int cap = (int) (reg(b + 0x58) >> 16) & 255;
+        reg(b + 0x18, (int) usr); reg(b + 0x20, (int) usr2);
+        if (cap < 0x16 || cap > 0x19) throw new Problem("Unbekannter Speicherbaustein.");
+        return 1 << cap;
+    }
+
+    /** Liest den ganzen Speicher. Jeder Abschnitt wird mit der Pruefsumme des Chips verglichen und bei Fehlern wiederholt. */
+    public void read(int size, OutputStream out) throws IOException {
+        for (int a = 0; a < size; a += CHUNK) {
+            int n = Math.min(CHUNK, size - a); byte[] d = null;
+            for (int t = 0; d == null; t++) {
+                try { d = chunk(a, n); }
+                catch (IOException e) {
+                    if (t >= 3) throw e;
+                    p.write(new byte[]{(byte) 0xC0, -1, -1, -1, -1, (byte) 0xC0}); p.pause(400); drain();                                             // Hilfsprogramm auslaufen lassen
+                }
+            }
+            out.write(d); pr.at("Sichere …", (int) ((a + (long) n) * 100 / size));
+        }
+    }
+    private byte[] chunk(int a, int n) throws IOException {
+        command(0xD2, words(a, n, 0x1000, 32), 0, 5000, 0);
+        byte[] d = new byte[n]; int have = 0;
+        while (have < n) {
+            byte[] f = frame(System.nanoTime() + 3000000000L);
+            if (f.length > n - have || f.length > 0x1000 || (f.length < 0x1000 && f.length != n - have)) throw new Problem("Beim Lesen ist ein Fehler aufgetreten.");
+            System.arraycopy(f, 0, d, have, f.length); have += f.length;
+            ByteArrayOutputStream o = new ByteArrayOutputStream(); o.write(0xC0); esc(o, words(have)); o.write(0xC0); p.write(o.toByteArray());
+        }
+        byte[] sum = frame(System.nanoTime() + 3000000000L);
+        if (!Proto.toHex(sum, 16).equals(md5(d))) throw new Problem("Beim Lesen ist ein Prüffehler aufgetreten.");
+        return d;
+    }
+
+    /** Schreibt ab Adresse 0 und vergleicht danach die Pruefsumme. */
+    public void write(byte[] img, int size) throws IOException {
+        check(img);
+        if (img.length > size) throw new Problem("Die Datei ist zu groß für dieses Gerät.");
         int pad = (4 - img.length % 4) % 4;
-        byte[] raw = Arrays.copyOf(img, img.length + pad);
+        byte[] raw = pad == 0 ? img : Arrays.copyOf(img, img.length + pad);
         for (int i = img.length; i < raw.length; i++) raw[i] = (byte) 0xFF;
+        pr.at("Bereite vor …", -1);
         byte[] z = deflate(raw);
-        int blocks = (z.length + BLOCK - 1) / BLOCK, erase = (raw.length + BLOCK - 1) / BLOCK * BLOCK;
-        pr.at("Lösche alten Speicher …", -1);
-        command(0x10, words(erase, blocks, BLOCK, 0, 0), 0, 60000, 0);
+        int blocks = (z.length + BLOCK - 1) / BLOCK;
+        command(0x10, words(raw.length, blocks, BLOCK, 0), 0, 60000, 0);
         for (int s = 0; s < blocks; s++) {
-            byte[] d = Arrays.copyOfRange(z, s * BLOCK, Math.min(z.length, (s + 1) * BLOCK));
-            byte[] m = new byte[16 + d.length];
-            System.arraycopy(words(d.length, s, 0, 0), 0, m, 0, 16); System.arraycopy(d, 0, m, 16, d.length);
-            int c = 0xEF; for (byte x : d) c ^= x & 255;
-            command(0x11, m, c, 30000, 0);
+            data(0x11, Arrays.copyOfRange(z, s * BLOCK, Math.min(z.length, (s + 1) * BLOCK)), s, 120000);
             pr.at("Schreibe …", (s + 1) * 100 / blocks);
         }
         pr.at("Prüfe …", -1);
-        String have = new String(command(0x13, words(0, raw.length, 0, 0), 0, 30000, 32), "US-ASCII");
-        if (!have.equalsIgnoreCase(md5(raw))) throw new Problem("Die Prüfung ist fehlgeschlagen. Bitte noch einmal aufspielen.");
-        p.lines(false, true); p.pause(100); p.lines(false, false);                       // Neustart
+        if (!Proto.toHex(command(0x13, words(0, raw.length, 0, 0), 0, 30000 + raw.length / 100, 16), 16).equals(md5(raw)))
+            throw new Problem("Die Prüfung ist fehlgeschlagen. Bitte noch einmal aufspielen.");
+    }
+    public void restart() throws IOException { p.lines(false, true); p.pause(200); p.lines(false, false); p.pause(200); }
+
+    private void data(int op, byte[] d, int seq, int timeout) throws IOException {
+        byte[] m = new byte[16 + d.length];
+        System.arraycopy(words(d.length, seq, 0, 0), 0, m, 0, 16); System.arraycopy(d, 0, m, 16, d.length);
+        int c = 0xEF; for (byte x : d) c ^= x & 255;
+        command(op, m, c, timeout, 0);
     }
 
     private void connect() throws IOException {
         byte[] sync = new byte[36]; sync[0] = 7; sync[1] = 7; sync[2] = 0x12; sync[3] = 0x20; Arrays.fill(sync, 4, 36, (byte) 0x55);
         p.baud(115200);
         for (int a = 0; a < 7; a++) {
-            p.lines(false, false); p.pause(20);
-            p.lines(false, true); p.pause(100);                                           // RESET gedrueckt
-            p.lines(true, false); p.pause(a % 2 == 0 ? 50 : 550);                         // PRG gedrueckt, Start
-            p.lines(false, false); drain();
+            if (a == 0) { }                                                               // vielleicht wartet der Startlader schon (Taste PRG)
+            else if (p.jtag()) {
+                p.lines(false, false); p.pause(100); p.lines(true, false); p.pause(100);
+                p.lines(true, true); p.lines(false, true); p.pause(100); p.lines(false, false);
+            } else {
+                p.lines(false, false); p.pause(20);
+                p.lines(false, true); p.pause(100);                                       // RESET gedrueckt
+                p.lines(true, false); p.pause(a % 2 == 1 ? 50 : 550);                     // PRG gedrueckt, Start
+                p.lines(false, false);
+            }
+            drain();
             for (int i = 0; i < 5; i++) {
                 try { command(0x08, sync, 0, 120, 0); p.pause(60); drain(); return; } catch (Late e) { p.pause(20); }
             }
