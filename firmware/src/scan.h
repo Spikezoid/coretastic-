@@ -31,6 +31,19 @@ template <class Hal> class Scanner {
   explicit Scanner(Hal &hal) : h(hal) {}
   void retune() { cur_ = -1; }
 
+  // Ist gerade Ruhe? Prueft beide Netze, am Ende steht der Chip auf Netz i. Ein erkanntes Paket wird empfangen.
+  bool clear(int i) {
+    for (int k = 0; k < 2; k++) {
+      int j = k ? i : i ^ 1;
+      if (!h.tune(net[j])) { errors++; cur_ = -1; return false; }
+      cur_ = j;
+      int r = h.cad(net[j]);
+      if (r < 0) { errors++; cur_ = -1; h.stop(); return false; }
+      if (r) { st[j].cad++; st[j].det++; receive(j); return false; }
+    }
+    return true;
+  }
+
   void step() {
     next_ ^= 1;
     if (!(mode & (1 << next_))) next_ ^= 1;

@@ -1,6 +1,7 @@
 // Prueft den echten Code aus scan.h gegen einen simulierten Funkchip mit Zeitablauf.
 #include "../src/scan.h"
 #include "../src/frame.h"
+#include "../src/duty.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -51,5 +52,9 @@ int main() {
   run(3, 0, 0, 2, o); if (o[1] < 99 || o[0] != 0) bad++;   // nur Meshtastic
   for (size_t mtu : {23, 185, 517}) for (size_t n : {1, 18, 19, 200, 267}) { std::vector<uint8_t> d(n), r; for (auto &b : d) b = rand(); size_t cnt = 0, tot = 0;
     bool k = sendFramed(5, d.data(), n, mtu, [&](uint8_t *b, size_t l) { if (l > mtu - 3) bad++; if ((b[1] >> 4) != cnt++) bad++; tot = b[1] & 15; r.insert(r.end(), b + 2, b + l); }); if (k ? (r != d || cnt != tot) : (n + 17) / 18 <= 15) bad++; }
+  { Duty d; uint32_t t = 5000; if (!d.allows(t, 360000)) bad++; for (int i = 0; i < 100; i++) d.add(t += 1000, 3600); if (d.allows(t, 1) || d.used(t) != 360000) bad++;
+    if (d.allows(t + 58 * 60000, 1)) bad++; if (!d.allows(t + 63 * 60000, 360000)) bad++; Duty e; e.add(0xFFFFFF00u, 5); if (e.used(100) != 5) bad++; }
+  { Net n[2] = {{869.618f, 62.5f, 8, 8, 0x12, 32, 22}, {869.525f, 250, 11, 5, 0x2b, 16, 25}}; Sim s; s.air.push_back({0, 131, 180, 600, 0}); Scanner<Sim> sc(s); sc.net[0] = n[0]; sc.net[1] = n[1];
+    if (sc.clear(1) || sc.st[0].ok != 1) bad++; if (!sc.clear(1) || s.tuned != 1) bad++; if (!sc.clear(0) || s.tuned != 0) bad++; }
   puts(bad ? "FEHLER" : "Alle Pruefungen bestanden"); return bad;
 }

@@ -1,45 +1,53 @@
 name: Firmware bauen und Web-Flasher veroeffentlichen
 on:
-  push: { branches: [main] }
+  push: { branches: [main, v0.3], paths: ['firmware/**', 'flasher/**', '.github/workflows/build.yml'] }
   workflow_dispatch:
 permissions: { contents: read, pages: write, id-token: write }
 concurrency: { group: pages, cancel-in-progress: true }
 jobs:
   build:
     runs-on: ubuntu-latest
-    environment: { name: github-pages, url: '${{ steps.pages.outputs.page_url }}' }
+    environment: { name: "${{ github.ref == 'refs/heads/main' && 'github-pages' || 'test' }}", url: '${{ steps.pages.outputs.page_url }}' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with: { path: ~/.platformio, key: "pio-${{ hashFiles('firmware/platformio.ini') }}", restore-keys: pio- }
       - name: Logik testen
         run: g++ -std=c++17 -O2 -o /tmp/t firmware/test/test_scan.cpp && /tmp/t
       - run: pip install platformio "esptool<5"
       - run: pio run -d firmware
       - name: Dateien zusammenfuegen
         run: |
-          B=firmware/.pio/build/heltec_v3
           APP0=$(find ~/.platformio -name boot_app0.bin | head -1)
-          python -m esptool --chip esp32s3 merge_bin -o flasher/coretastic-merged.bin --flash_mode dio --flash_freq 80m --flash_size 8MB \
-            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
+          for x in v3:8MB v4:16MB; do n=${x%:*}; B=firmware/.pio/build/heltec_$n
+            python -m esptool --chip esp32s3 merge_bin -o flasher/coretastic-$n.bin --flash_mode dio --flash_freq 80m --flash_size ${x#*:} \
+              0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
+          done
+          python firmware/uf2.py firmware/.pio/build/heltec_t114/firmware.hex flasher/coretastic-t114.uf2
+          # aeltere App-Version 0.2.0 kennt nur diesen Namen
+          cp flasher/coretastic-v3.bin flasher/coretastic-merged.bin
           V=$(grep -oP 'define VERSION "\K[^"]+' firmware/src/main.cpp)
-          echo "{\"version\":\"$V\",\"file\":\"coretastic-merged.bin\"}" > flasher/firmware.json
-      - name: Fertige Datei pruefen
+          echo "{\"version\":\"$V\",\"file\":\"coretastic-merged.bin\",\"v3\":\"coretastic-v3.bin\",\"v4\":\"coretastic-v4.bin\",\"t114\":\"coretastic-t114.uf2\"}" > flasher/firmware.json
+      - name: Fertige Dateien pruefen
         run: |
           python - <<'PY'
           import struct
-          d = open('flasher/coretastic-merged.bin', 'rb').read()
-          assert d[0] == 0xE9 and d[0x10000] == 0xE9, 'Startbytes falsch'
-          assert struct.unpack('<H', d[0x1000C:0x1000E])[0] == 9, 'nicht fuer ESP32-S3'
-          assert d[0x8000:0x8002] == b'\xaa\x50', 'Partitionstabelle fehlt'
-          assert b'Coretastic Testfirmware' in d
-          print('Datei in Ordnung,', len(d), 'Bytes')
+          for n, name in (('v3', b'Heltec V3'), ('v4', b'Heltec V4')):
+              d = open(f'flasher/coretastic-{n}.bin', 'rb').read()
+              assert d[0] == 0xE9 and d[0x10000] == 0xE9, 'Startbytes falsch'
+              assert struct.unpack('<H', d[0x1000C:0x1000E])[0] == 9, 'nicht fuer ESP32-S3'
+              assert d[0x8000:0x8002] == b'\xaa\x50', 'Partitionstabelle fehlt'
+              assert name in d, 'falsches Geraet'
+              print(n, 'in Ordnung,', len(d), 'Bytes')
           PY
-      - uses: actions/upload-artifact@v4
-        with: { name: coretastic-firmware, path: flasher/coretastic-merged.bin }
-      - uses: actions/configure-pages@v5
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/configure-pages@v5
         with: { enablement: true }
-      - uses: actions/upload-pages-artifact@v3
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
         with: { path: flasher }
       - id: pages
+        if: github.ref == 'refs/heads/main'
         uses: actions/deploy-pages@v4
