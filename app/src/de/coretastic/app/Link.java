@@ -24,7 +24,7 @@ final class Link {
     private final Handler h = new Handler(Looper.getMainLooper());
     private BluetoothLeScanner scanner; private BluetoothGatt gatt; private BluetoothGattCharacteristic rx;
     private Proto.Joiner join = new Proto.Joiner();
-    private final ArrayDeque<byte[]> out = new ArrayDeque<byte[]>(); private boolean busy, ready, want, discovering, up; private BroadcastReceiver bondRec; private int fails;
+    private final ArrayDeque<byte[]> out = new ArrayDeque<byte[]>(); private boolean busy, ready, want, discovering, up; private BroadcastReceiver bondRec; private int fails, step;
 
     Link(Context c, Listener li) { ctx = c; l = li; }
     boolean active() { return want; }
@@ -37,7 +37,7 @@ final class Link {
     void start() {
         BluetoothAdapter a = adapter();
         if (a == null || !a.isEnabled()) { l.onState("Bitte Bluetooth einschalten", false); return; }
-        want = true; fails = 0; scan(a);
+        want = true; fails = 0; step = 0; scan(a);
     }
 
     private void scan(BluetoothAdapter a) {
@@ -105,6 +105,25 @@ final class Link {
         if (android.os.Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(bondRec, f, Context.RECEIVER_EXPORTED); else ctx.registerReceiver(bondRec, f);
         d.createBond();
     }
+    /** Android merkt sich Dienste und Kopplung der frueheren Firmware (gleiche Adresse). Erst neu einlesen, dann die alte Kopplung loesen. */
+    private void stale(final BluetoothGatt g) {
+        if (step == 0) {
+            step = 1; l.onState("Lese den Heltec neu ein …", false);
+            try { BluetoothGatt.class.getMethod("refresh").invoke(g); } catch (Exception ignored) { }
+            h.postDelayed(new Runnable() { public void run() { if (g == gatt) g.discoverServices(); } }, 1000);
+        } else if (!unbond(g.getDevice())) { stop(); l.onState(HELP, false); }
+    }
+    private static final String HELP = "Dein Handy hält noch an der alten Kopplung fest. Bitte in den Bluetooth-Einstellungen alle Einträge des Heltec entfernen (Meshtastic, MeshCore, Coretastic), Bluetooth aus- und einschalten und neu verbinden.";
+    /** true = alte Kopplung geloest, es wird neu gesucht */
+    private boolean unbond(BluetoothDevice d) {
+        if (step >= 2 || d.getBondState() != BluetoothDevice.BOND_BONDED) return false;
+        step = 2; boolean ok = false;
+        try { ok = Boolean.TRUE.equals(BluetoothDevice.class.getMethod("removeBond").invoke(d)); } catch (Exception ignored) { }
+        if (!ok) return false;
+        drop(); fails = 0; l.onState("Alte Kopplung gelöst, verbinde neu …", false);
+        h.postDelayed(new Runnable() { public void run() { BluetoothAdapter a = adapter(); if (want && gatt == null && scanner == null && a != null && a.isEnabled()) scan(a); } }, 2500);
+        return true;
+    }
     private void next(BluetoothGatt g) { if (up) return; up = true; if (!g.requestMtu(517)) discover.run(); else h.postDelayed(discover, 2500); }
     private void pump() {
         if (busy || out.isEmpty() || gatt == null || rx == null) return;
@@ -125,7 +144,8 @@ final class Link {
             else if (now == BluetoothProfile.STATE_DISCONNECTED) {
                 boolean was = ready, bonded = g.getDevice().getBondState() == BluetoothDevice.BOND_BONDED;
                 fails = was ? 0 : fails + 1; drop();
-                if (want && fails >= 4) { want = false; l.onState(bonded ? "Verbindung abgelehnt. Bitte „Coretastic“ in den Bluetooth-Einstellungen des Handys entkoppeln und neu verbinden." : "Verbindung klappt nicht. Bitte noch einmal versuchen.", false); return; }
+                if (want && bonded && fails >= 2 && unbond(g.getDevice())) return;
+                if (want && fails >= 4) { want = false; l.onState(bonded ? HELP : "Verbindung klappt nicht. Bitte noch einmal versuchen.", false); return; }
                 if (want) { l.onState("Verbindung verloren, suche neu …", false); h.postDelayed(new Runnable() { public void run() { BluetoothAdapter a = adapter(); if (want && gatt == null && scanner == null && a != null && a.isEnabled()) scan(a); } }, 1500); }
             }
         } }); }
@@ -136,7 +156,7 @@ final class Link {
             BluetoothGattCharacteristic tx = s == null ? null : s.getCharacteristic(TX);
             rx = s == null ? null : s.getCharacteristic(RX);
             BluetoothGattDescriptor d = tx == null ? null : tx.getDescriptor(CCC);
-            if (rx == null || d == null) { stop(); l.onState("Dieses Gerät hat eine andere Firmware", false); return; }
+            if (rx == null || d == null) { stale(g); return; }
             g.setCharacteristicNotification(tx, true);
             d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE); g.writeDescriptor(d);
         } }); }
