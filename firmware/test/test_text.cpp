@@ -25,7 +25,7 @@ static void eq(const std::string &a, const std::string &b) { if (a != b) { bad++
 #define CHECK(x) do { if (!(x)) { bad++; printf("FEHLER Zeile %d: %s\n", __LINE__, #x); } } while (0)
 int main() {
   Reader r; Shown s; auto get = [&](int i) { auto b = raw(V[i].hex); return r.read(V[i].net, b.data(), b.size(), s); };
-  { uint8_t h[32]; crypt::Sha256 x; x.add((const uint8_t *)"abc", 3); x.end(h); CHECK(h[0] == 0xba && h[1] == 0x78 && h[31] == 0xad); }
+  { uint8_t h[32]; ctcrypt::Sha256 x; x.add((const uint8_t *)"abc", 3); x.end(h); CHECK(h[0] == 0xba && h[1] == 0x78 && h[31] == 0xad); }
   CHECK(get(0)); eq(s.from, "!a1b2c3d4"); eq(s.text, "Gr\xfc\xdf" "e aus Kassel ?"); CHECK(!get(0));         // Wiederholung
   CHECK(!get(1)); CHECK(!get(2)); CHECK(!get(3));                                                          // Name, Position, privat
   CHECK(get(4)); eq(s.from, "Anna"); eq(s.text, "Hallo Netz \xe4"); CHECK(!get(5));                        // derselbe Text ueber anderen Weg

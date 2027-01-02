@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 
-namespace crypt {
+namespace ctcrypt {
 inline const uint8_t *sbox() {
   static uint8_t s[256]; static bool done = false;
   if (!done) {
@@ -89,7 +89,7 @@ class Sha256 {
     for (int i = 0; i < 8; i++) h_[i] += v[i];
   }
 };
-}  // namespace crypt
+}  // namespace ctcrypt
 
 static const uint8_t MC_KEY[16] = {0x8b,0x33,0x87,0xe9,0xc5,0xcd,0xea,0x6a,0xc9,0xe5,0xed,0xba,0xa1,0x15,0xcd,0x72};
 static const uint8_t MT_KEY[16] = {0xd4,0xf1,0xbb,0x3a,0x20,0x29,0x07,0x59,0xf0,0xbc,0xff,0xab,0xcf,0x4e,0x69,0x01};
@@ -165,15 +165,15 @@ class Reader {
   bool meshcore(const uint8_t *p, size_t n, Shown &o) {
     const uint8_t *d; size_t k; uint8_t type;
     if (!mcBody(p, n, type, d, k) || type != 5 || k < 19 || (k - 3) % 16 || k - 3 > sizeof(b_) - 1) return false;
-    uint8_t h[32], pad[64]; crypt::Sha256 id; id.add(MC_KEY, 16); id.end(h);
+    uint8_t h[32], pad[64]; ctcrypt::Sha256 id; id.add(MC_KEY, 16); id.end(h);
     if (d[0] != h[0]) return false;
     for (int i = 0; i < 64; i++) pad[i] = (i < 16 ? MC_KEY[i] : 0) ^ 0x36;
-    crypt::Sha256 a; a.add(pad, 64); a.add(d + 3, k - 3); a.end(h);
+    ctcrypt::Sha256 a; a.add(pad, 64); a.add(d + 3, k - 3); a.end(h);
     for (uint8_t &x : pad) x ^= 0x36 ^ 0x5C;
-    crypt::Sha256 b; b.add(pad, 64); b.add(h, 32); b.end(h);
+    ctcrypt::Sha256 b; b.add(pad, 64); b.add(h, 32); b.end(h);
     if (h[0] != d[1] || h[1] != d[2]) return false;
     k -= 3; memcpy(b_, d + 3, k); b_[k] = 0;
-    crypt::Aes128 aes(MC_KEY); for (size_t i = 0; i < k; i += 16) aes.decrypt(b_ + i);
+    ctcrypt::Aes128 aes(MC_KEY); for (size_t i = 0; i < k; i += 16) aes.decrypt(b_ + i);
     if (b_[4] >> 2) return false;                                                   // kein einfacher Text
     const char *s = (const char *)b_ + 5, *q = strstr(s, ": ");
     if (q && q > s) { latin1((const uint8_t *)s, q - s, o.from, sizeof o.from); s = q + 2; } else strcpy(o.from, "?");
@@ -204,7 +204,7 @@ class Reader {
   bool meshtastic(const uint8_t *p, size_t n, Shown &o) {
     if (n <= 16 || n - 16 > sizeof b_ || le(p) != 0xFFFFFFFFUL) return false;        // nur an alle
     uint32_t from = le(p + 4); size_t k = n - 16; memcpy(b_, p + 16, k);
-    crypt::Aes128 aes(MT_KEY);
+    ctcrypt::Aes128 aes(MT_KEY);
     for (size_t i = 0; i < k; i += 16) {
       uint8_t c[16] = {0}; memcpy(c, p + 8, 4); memcpy(c + 8, p + 4, 4); c[15] = (uint8_t)(i / 16);
       aes.encrypt(c); for (size_t j = 0; j < 16 && i + j < k; j++) b_[i + j] ^= c[j];
