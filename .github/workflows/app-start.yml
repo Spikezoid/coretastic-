@@ -1,6 +1,6 @@
 name: App auf virtuellem Handy starten
 on:
-  push: { branches: [main, v0.3], paths: ['app/**', '.github/workflows/app-start.yml'] }
+  push: { branches: [main, v0.4], paths: ['app/**', '.github/workflows/app-start.yml'] }
   workflow_dispatch:
 permissions: { contents: write }
 jobs:

@@ -82,11 +82,11 @@ final class Flasher {
         int a = ask("Jetzige Firmware sichern?", "Die Sicherung liegt danach im Ordner Download/Coretastic auf diesem Handy. " + extra, "Sichern und aufspielen", "Ohne Sicherung");
         if (a < 0) throw new Cancel();
         if (a == 0) return true;
-        if (ask("Wirklich ohne Sicherung?", "Die jetzige Firmware mit allen Schlüsseln und Einstellungen geht verloren.", "Trotzdem überschreiben") != 0) throw new Cancel();
+        if (ask("Wirklich ohne Sicherung?", "Die jetzige Firmware geht verloren. Bei Meshtastic oder MeshCore betrifft das auch alle Schlüssel und Einstellungen.", "Trotzdem überschreiben") != 0) throw new Cancel();
         return false;
     }
     private void failed(Exception e) throws IOException {
-        if (ask("Sicherung fehlgeschlagen", e.getMessage() + "\n\nTrotzdem überschreiben? Die jetzige Firmware mit allen Schlüsseln und Einstellungen geht dann verloren.", "Trotzdem überschreiben") != 0) throw new Cancel();
+        if (ask("Sicherung fehlgeschlagen", e.getMessage() + "\n\nTrotzdem überschreiben? Die jetzige Firmware geht dann verloren. Bei Meshtastic oder MeshCore betrifft das auch alle Schlüssel und Einstellungen.", "Trotzdem überschreiben") != 0) throw new Cancel();
     }
 
     private String install(UsbManager m, UsbDevice d) throws Exception {
@@ -94,7 +94,7 @@ final class Flasher {
         say("Lade Firmware …", -1, true, false);
         byte[] img = firmware(v3 ? "v3" : "v4", ver); Esp.check(img);
         boolean save = wantBackup("Das dauert etwa " + (v3 ? "2 bis 4" : "2 bis 6") + " Minuten. Sie enthält auch deine geheimen Schlüssel, gib sie also nicht weiter.");
-        Dev v = open(m, d); String where = "";
+        Dev v = open(m, d); String where = ""; boolean keep;
         try {
             if (v.size != (v3 ? 8 : 16) << 20) throw new Esp.Problem("Das Gerät hat " + (v.size >> 20) + " MB Speicher. Das passt nicht zum Heltec " + (v3 ? "V3" : "V4") + ". Es wurde nichts geändert.");
             if (save) {
@@ -106,9 +106,10 @@ final class Flasher {
                     failed(e); v.u.close(); v = open(m, d);                            // Verbindung frisch aufbauen
                 }
             }
-            v.e.write(img, v.size); v.e.restart();
+            keep = v.e.keeps(img);
+            v.e.write(img, v.size, keep); v.e.restart();
         } finally { v.u.close(); }
-        return "Fertig. Version " + ver[0] + " ist aufgespielt. Bleibt das Display dunkel, einmal RST drücken." + where;
+        return "Fertig. Version " + ver[0] + " ist aufgespielt. " + (keep ? "PIN, Kopplung und Einstellungen sind geblieben." : "Die PIN zum Koppeln steht auf dem Display.") + " Bleibt das Display dunkel, einmal RST drücken." + where;
     }
 
     private String putBack(UsbManager m, UsbDevice d, Uri f) throws Exception {
@@ -117,7 +118,7 @@ final class Flasher {
         Dev v = open(m, d);
         try {
             if (img.length != v.size) throw new Esp.Problem("Die Sicherung stammt von einem anderen Gerät. Es wurde nichts geändert.");
-            v.e.write(img, v.size); v.e.restart();
+            v.e.write(img, v.size, false); v.e.restart();
         } finally { v.u.close(); }
         return "Fertig. Die Sicherung ist zurückgespielt. Bleibt das Display dunkel, einmal RST drücken.";
     }

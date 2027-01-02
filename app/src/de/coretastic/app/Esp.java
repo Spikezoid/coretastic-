@@ -74,16 +74,28 @@ public final class Esp {
     /** Liest den ganzen Speicher. Jeder Abschnitt wird mit der Pruefsumme des Chips verglichen und bei Fehlern wiederholt. */
     public void read(int size, OutputStream out) throws IOException {
         for (int a = 0; a < size; a += CHUNK) {
-            int n = Math.min(CHUNK, size - a); byte[] d = null;
-            for (int t = 0; d == null; t++) {
-                try { d = chunk(a, n); }
-                catch (IOException e) {
-                    if (t >= 3) throw e;
-                    p.write(new byte[]{(byte) 0xC0, -1, -1, -1, -1, (byte) 0xC0}); p.pause(400); drain();                                             // Hilfsprogramm auslaufen lassen
-                }
-            }
-            out.write(d); pr.at("Sichere …", (int) ((a + (long) n) * 100 / size));
+            int n = Math.min(CHUNK, size - a);
+            out.write(sure(a, n)); pr.at("Sichere …", (int) ((a + (long) n) * 100 / size));
         }
+    }
+    private byte[] sure(int a, int n) throws IOException {
+        for (int t = 0; ; t++) {
+            try { return chunk(a, n); }
+            catch (IOException e) {
+                if (t >= 3) throw e;
+                p.write(new byte[]{(byte) 0xC0, -1, -1, -1, -1, (byte) 0xC0}); p.pause(400); drain();                                                 // Hilfsprogramm auslaufen lassen
+            }
+        }
+    }
+
+    static final int TABLE = 0x8000, KEEP = 0x9000, KEEP_END = 0xE000;
+    /** true = auf dem Geraet liegen schon Coretastic-Einstellungen, und die neue Firmware teilt den Speicher gleich auf. */
+    public boolean keeps(byte[] img) throws IOException {
+        check(img); byte[] d = sure(TABLE, KEEP_END - TABLE);
+        for (int i = 0; i < 0xC00; i++) if (d[i] != img[TABLE + i]) return false;
+        byte[] k = "coretastic\0".getBytes("ISO-8859-1");
+        for (int i = KEEP - TABLE; i + k.length <= d.length; i++) { int j = 0; while (j < k.length && d[i + j] == k[j]) j++; if (j == k.length) return true; }
+        return false;
     }
     private byte[] chunk(int a, int n) throws IOException {
         command(0xD2, words(a, n, 0x1000, 32), 0, 5000, 0);
@@ -99,23 +111,27 @@ public final class Esp {
         return d;
     }
 
-    /** Schreibt ab Adresse 0 und vergleicht danach die Pruefsumme. */
-    public void write(byte[] img, int size) throws IOException {
+    /** Schreibt ab Adresse 0 und vergleicht danach die Pruefsumme. keep = PIN, Kopplung und Einstellungen nicht anfassen. */
+    public void write(byte[] img, int size, boolean keep) throws IOException {
         check(img);
         if (img.length > size) throw new Problem("Die Datei ist zu groß für dieses Gerät.");
+        if (!keep) { part(0, img); return; }
+        part(0, Arrays.copyOf(img, KEEP)); part(KEEP_END, Arrays.copyOfRange(img, KEEP_END, img.length));
+    }
+    private void part(int at, byte[] img) throws IOException {
         int pad = (4 - img.length % 4) % 4;
         byte[] raw = pad == 0 ? img : Arrays.copyOf(img, img.length + pad);
         for (int i = img.length; i < raw.length; i++) raw[i] = (byte) 0xFF;
         pr.at("Bereite vor …", -1);
         byte[] z = deflate(raw);
         int blocks = (z.length + BLOCK - 1) / BLOCK;
-        command(0x10, words(raw.length, blocks, BLOCK, 0), 0, 60000, 0);
+        command(0x10, words(raw.length, blocks, BLOCK, at), 0, 60000, 0);
         for (int s = 0; s < blocks; s++) {
             data(0x11, Arrays.copyOfRange(z, s * BLOCK, Math.min(z.length, (s + 1) * BLOCK)), s, 120000);
             pr.at("Schreibe …", (s + 1) * 100 / blocks);
         }
         pr.at("Prüfe …", -1);
-        if (!Proto.toHex(command(0x13, words(0, raw.length, 0, 0), 0, 30000 + raw.length / 100, 16), 16).equals(md5(raw)))
+        if (!Proto.toHex(command(0x13, words(at, raw.length, 0, 0), 0, 30000 + raw.length / 100, 16), 16).equals(md5(raw)))
             throw new Problem("Die Prüfung ist fehlgeschlagen. Bitte noch einmal aufspielen.");
     }
     public void restart() throws IOException { p.lines(false, true); p.pause(200); p.lines(false, false); p.pause(200); }

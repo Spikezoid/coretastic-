@@ -5,8 +5,13 @@
 #include "scan.h"
 #include "frame.h"
 #include "duty.h"
+#include "text.h"
+#include "battery.h"
 
-#define VERSION "0.3.0"
+#define VERSION "0.4.0"
+// Nummer des Bluetooth-Protokolls. Firmware 0.3 nannte keine (= 0). App und Firmware muessen immer mit der Nummer davor und danach zusammenarbeiten.
+// Apps ab 0.4 nennen ihre Nummer nach dem Verbinden mit "app <Nummer>". Unbekannte Befehle bleiben ohne Wirkung.
+#define PROTO 1
 static const char BANNER[] = "Coretastic " VERSION " " BOARD_NAME;
 
 static const Net DEF_MC = {869.618f, 62.5f, 8, 8, 0x12, 32, 22};
@@ -25,6 +30,8 @@ static uint16_t bootId; static uint32_t nodeId, pin;
 static volatile bool radioOk = false;
 static volatile int radioErr = 0;
 static volatile uint32_t sent = 0, dutyUsed = 0;
+static volatile bool offWanted = false, radioAsleep = false;
+static volatile uint32_t ownKey[8]; static volatile uint8_t ownNext = 0;   // eigene Nachrichten, damit ihr Echo nicht aufs Display kommt
 
 #if IS_ESP
 static void IRAM_ATTR onDio1() {
@@ -137,6 +144,7 @@ static void radioTask(void *) {
   radioOk = true;
   static Cmd c; static TxReq r; bool pending = false; uint32_t due = 0, t0 = millis(), n0 = 0;
   for (;;) {
+    if (offWanted) { radio->sleep(); radioAsleep = true; for (;;) vTaskDelay(1000); }
     while (xQueueReceive(radioCmdQ, &c, 0) == pdTRUE) radioCommand(c.s);
     scan.step();
     if (!pending && xQueueReceive(txQ, &r, 0) == pdTRUE) { pending = true; due = millis(); }
@@ -167,6 +175,7 @@ static void onBle(const uint8_t *d, size_t n) {
     static TxReq r; TxRes q = {d[2], TX_FULL};
     if (d[1] > 1 || n - 3 > sizeof(r.d)) { q.code = TX_RADIO; xQueueSend(resQ, &q, 0); return; }
     r.t0 = millis(); r.net = d[1]; r.rid = d[2]; r.len = n - 3; memcpy(r.d, d + 3, n - 3);
+    ownKey[ownNext & 7] = Reader::key(r.net, r.d, r.len); ownNext = ownNext + 1;
     if (!radioOk || xQueueSend(txQ, &r, 0) != pdTRUE) xQueueSend(resQ, &q, 0);
   } else queueCmd((const char *)d, n);
 }
@@ -186,10 +195,11 @@ static void sendPkt(const Pkt &p) {
   memcpy(b + 12, p.d, p.len);
   bleSend(b, 12 + p.len);
 }
+static int battMv = 0, usb = -1;
 static size_t statusJson(char *o, size_t n) {
   // Zahlen als Ganzzahl, weil printf auf dem T114 keine Kommazahlen kann
-  size_t k = snprintf(o, n, "S{\"v\":\"" VERSION "\",\"hw\":%d,\"id\":%lu,\"up\":%lu,\"mode\":%u,\"cyc\":%d,\"radio\":%d,\"err\":%lu,\"sent\":%lu,\"air\":%lu,\"n\":[",
-                      HW_MODEL, (unsigned long)nodeId, (unsigned long)(millis() / 1000), scan.mode, (int)(cycleMs + .5f), radioOk ? 1 : radioErr,
+  size_t k = snprintf(o, n, "S{\"v\":\"" VERSION "\",\"proto\":%d,\"bat\":%d,\"pct\":%d,\"usb\":%d,\"hw\":%d,\"id\":%lu,\"up\":%lu,\"mode\":%u,\"cyc\":%d,\"radio\":%d,\"err\":%lu,\"sent\":%lu,\"air\":%lu,\"n\":[",
+                      PROTO, battMv, battPercent(battMv), usb, HW_MODEL, (unsigned long)nodeId, (unsigned long)(millis() / 1000), scan.mode, (int)(cycleMs + .5f), radioOk ? 1 : radioErr,
                       (unsigned long)scan.errors, (unsigned long)sent, (unsigned long)dutyUsed);
   for (int i = 0; i < 2 && k < n; i++) {
     const Stat &s = scan.st[i]; const Net &q = scan.net[i];
@@ -202,18 +212,61 @@ static size_t statusJson(char *o, size_t n) {
 }
 
 static char lastLine[22] = "Noch nichts gehoert";
+// Neue Nachricht als Pop-up: oben Netz und Absender, darunter der Text, lange Texte seitenweise
+static Reader reader;
+static struct { char head[21], line[16][21]; int lines; uint32_t t0; bool on; } pop;
+static const uint32_t POP_PAGE = 5000, POP_MIN = 15000;
+static uint32_t tDraw = 0;
+static void popUp(const Pkt &p) {
+  static Shown s;
+  for (int i = 0; i < 8; i++) if (ownKey[i]) { reader.own(ownKey[i]); ownKey[i] = 0; }
+  if (!reader.read(p.net, p.d, p.len, s)) return;
+  snprintf(pop.head, sizeof pop.head, "%s %.17s", p.net ? "MT" : "MC", s.from);
+  pop.lines = wrapText<20>(s.text, pop.line, 16); pop.t0 = millis(); pop.on = pop.lines > 0; tDraw = 0;
+}
+static void drawNow(const char *a, const char *b = "", const char *c = "") { const char *l[5] = {"Coretastic", "", a, b, c}; platDisplay(l, 5); }
+static bool offHint = false;                            // Taste ist lang genug gedrueckt
 static void draw() {
   static char b[5][22]; const char *l[5]; for (int i = 0; i < 5; i++) { b[i][0] = 0; l[i] = b[i]; }
+  if (offHint) { drawNow("Zum Ausschalten", "Taste loslassen"); return; }
+  if (pop.on) {
+    uint32_t pages = (pop.lines + 3) / 4, t = millis() - pop.t0;
+    if (t >= POP_MIN && t >= pages * POP_PAGE) pop.on = false;
+    else {
+      l[0] = pop.head; int first = (int)(t / POP_PAGE % pages) * 4;
+      for (int i = 0; i < 4 && first + i < pop.lines; i++) l[i + 1] = pop.line[first + i];
+      platDisplay(l, 5); return;
+    }
+  }
   if (bleReady()) snprintf(b[0], 22, "Coretastic  verbunden"); else snprintf(b[0], 22, "Coretastic PIN%06lu", (unsigned long)pin);
   if (!radioOk) snprintf(b[2], 22, radioErr ? "Funkfehler %d" : "Funk startet...", (int)radioErr);
   else {
-    const char *m[4] = {"", "nur MC", "nur MT", "beide"};
+    const char *m[4] = {"", "MC", "MT", "MC+MT"}; int q = battPercent(battMv);
     snprintf(b[1], 22, "MeshCore   %6lu", (unsigned long)scan.st[0].ok);
     snprintf(b[2], 22, "Meshtastic %6lu", (unsigned long)scan.st[1].ok);
     snprintf(b[3], 22, "%s", lastLine);
-    snprintf(b[4], 22, "%s Takt %d ms", m[scan.mode & 3], (int)(cycleMs + .5f));
+    int k = snprintf(b[4], 22, "%s %dms", m[scan.mode & 3], (int)(cycleMs + .5f));
+    char a[12]; if (q < 0) strcpy(a, "kein Akku"); else snprintf(a, sizeof a, "Akku %d%%", q);
+    if (k < 20) snprintf(b[4] + k, 22 - k, "%*s", 20 - k, a);
   }
   platDisplay(l, 5);
+}
+
+static void battery() {
+  int mv = platBattery(usb);                            // glaetten, weil Senden die Spannung kurz druckt
+  battMv = mv < 2500 || battMv < 2500 ? mv : (battMv * 3 + mv) / 4;
+}
+/** Schaltet alles ab. Die Taste weckt das Geraet wieder, es startet dann neu. */
+static void powerOff() {
+  const uint8_t o = 'O'; bleSend(&o, 1);                // Bescheid an die App, damit sie nicht weitersucht
+  Serial.println("Schalte aus");
+  drawNow("Ausgeschaltet", "Taste = einschalten"); offWanted = true;
+  // Die Funk-Task beendet erst Empfang oder Senden und legt dann den Funkchip schlafen
+  for (int i = 0; i < 100 && radioOk && !radioAsleep; i++) delay(100);
+  delay(1500);
+  while (digitalRead(PIN_BTN) == LOW) delay(20);        // sonst weckt die noch gedrueckte Taste sofort wieder
+  delay(50);
+  platOff();
 }
 
 void setup() {
@@ -241,7 +294,7 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t tStat = 0, tDraw = 0, tBtn = 0; static bool btn = false, wantHist = false;
+  static uint32_t tStat = 0, tBtn = 0, tBat = 0; static bool btn = false, started = false, wantHist = false, off = false;
   static Pkt p; static Cmd c; TxRes q;
   while (xQueueReceive(pktQ, &p, 0) == pdTRUE) {
     hist[hNext] = p; hNext = (hNext + 1) % HIST; if (hCount < HIST) hCount++;
@@ -249,12 +302,13 @@ void loop() {
     Serial.printf("%s;%u;%d;%d;", p.net ? "MT" : "MC", p.id, p.rssi, p.snr4 / 4);
     for (int i = 0; i < p.len; i++) Serial.printf("%02x", p.d[i]);
     Serial.println();
-    sendPkt(p);
+    sendPkt(p); popUp(p);
   }
   while (xQueueReceive(resQ, &q, 0) == pdTRUE) { uint8_t b[3] = {'R', q.rid, q.code}; bleSend(b, 3); }
   while (xQueueReceive(cmdQ, &c, 0) == pdTRUE) {
     if (!strcmp(c.s, "hist")) wantHist = true;
     else if (!strcmp(c.s, "status")) tStat = 0;
+    else if (!strcmp(c.s, "off")) off = true;
     else xQueueSend(radioCmdQ, &c, 0);
   }
   static char l[64]; static size_t ln = 0;
@@ -269,20 +323,26 @@ void loop() {
     for (uint16_t i = 0; i < cnt && bleReady(); i++) sendPkt(hist[(st + i) % HIST]);
   }
   blePoll();
-  // Taste kurz = Betriebsart wechseln, lang = Zaehler auf null
+  // Taste kurz = Pop-up schliessen oder Betriebsart wechseln, lang = ausschalten
   bool d = digitalRead(PIN_BTN) == LOW;
+  if (!d) started = true;                               // der Druck zum Einschalten zaehlt nicht
+  if (!started) d = false;
   if (d && !btn) tBtn = millis();
+  if (d && !offHint && millis() - tBtn > 2000) { offHint = true; tDraw = 0; }
   if (!d && btn) {
     uint32_t t = millis() - tBtn;
-    if (t > 1500) queueCmd("reset", 5);
+    if (offHint) { offHint = false; off = true; }
+    else if (t > 30 && pop.on) { pop.on = false; tDraw = 0; }
     else if (t > 30) { const char *m = scan.mode == 3 ? "mode mc" : scan.mode == 1 ? "mode mt" : "mode both"; queueCmd(m, strlen(m)); }
   }
   btn = d;
+  if (off) powerOff();
+  if (!tBat || millis() - tBat > 10000) { tBat = millis() | 1; battery(); }
   if (millis() - tStat > 2000 || tStat == 0) {
     tStat = millis() | 1; static char j[640]; size_t n = statusJson(j, sizeof j);
     bleSend((uint8_t *)j, n);
     static uint8_t k = 0; if (++k % 5 == 0) Serial.println(j + 1);
   }
-  if (millis() - tDraw > 500) { tDraw = millis(); draw(); }
+  if (!tDraw || millis() - tDraw > 500) { tDraw = millis() | 1; draw(); }
   delay(10);
 }

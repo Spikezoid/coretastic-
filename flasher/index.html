@@ -15,7 +15,7 @@ pre{background:#0a1014;padding:12px;border-radius:8px;overflow:auto;max-height:2
 dialog{max-width:min(480px,calc(100vw - 32px));background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px}dialog::backdrop{background:#000a}dialog p{white-space:pre-line}dialog button{margin-top:10px}#q button:not(:first-child){background:var(--bg);color:var(--ink)}
 </style></head><body><main>
 <h1>Coretastic Web-Flasher</h1><p class="m">Für Heltec V3, V4 und T114. <span id="ver"></span></p>
-<section><h2>Heltec V3 und V4</h2><ol><li>Heltec mit einem USB-Datenkabel anschließen.</li><li>Andere Programme schließen, die ihn benutzen.</li><li>Auf „Aufspielen“ klicken. Der Flasher bietet dir vorher eine Sicherung der jetzigen Firmware an.</li></ol><br>
+<section><h2>Heltec V3 und V4</h2><ol><li>Heltec mit einem USB-Datenkabel anschließen.</li><li>Andere Programme schließen, die ihn benutzen.</li><li>Auf „Aufspielen“ klicken. Der Flasher bietet dir vorher eine Sicherung der jetzigen Firmware an.</li></ol><p class="m" style="margin-top:12px">Ist schon Coretastic drauf, bleiben PIN, Kopplung und Einstellungen erhalten.</p><br>
 <button id="go">Aufspielen</button><button id="back" class="b2">Sicherung zurückspielen</button><input type="file" id="file" accept=".bin" class="sr" tabindex="-1" aria-label="Sicherung auswählen"></section>
 <section><h2>Heltec T114</h2><ol><li>T114 per USB anschließen und die Taste RST zweimal schnell drücken.</li><li>Es erscheint ein Laufwerk namens HT-n5262.</li><li>Auf den Knopf klicken und dieses Laufwerk auswählen.</li></ol><br>
 <button id="t114">Laufwerk wählen</button></section>
@@ -25,7 +25,7 @@ dialog{max-width:min(480px,calc(100vw - 32px));background:var(--card);color:var(
 <dialog id="dlg"><h2 id="dt"></h2><p id="dx"></p><div id="q"></div></dialog>
 </main><script src="spark-md5.js"></script><script type="module">
 import {ESPLoader,Transport} from './esptool-js.js';
-import {readAll,writeAll,esp32ok,kind,uf2ok} from './flow.js';
+import {readAll,writeAll,keeps,esp32ok,kind,uf2ok} from './flow.js';
 const $=i=>document.getElementById(i),log=s=>{$('log').textContent+=s},say=(s,c='')=>{$('msg').textContent=s;$('msg').className=c},pct=(t,p)=>{$('bar').hidden=false;$('bar').value=p;say(t+' '+Math.round(100*p)+' %')};
 class Stop extends Error{constructor(){super('Abgebrochen. Am Heltec wurde nichts geändert.')}}
 const ask=(t,x,...b)=>new Promise(r=>{$('dt').textContent=t;$('dx').textContent=x;$('q').replaceChildren();let a=-1;
@@ -38,8 +38,8 @@ if(!drive)$('t114').disabled=true;
 async function load(k){if(!info||!info[k])throw new Error('Es ist keine Firmware für dieses Gerät hinterlegt.');const r=await fetch(info[k]+'?v='+info.version);if(!r.ok)throw new Error('Die Firmware ließ sich nicht laden.');return new Uint8Array(await r.arrayBuffer())}
 async function wantBackup(extra){const a=await ask('Jetzige Firmware sichern?','Die Sicherung wird als Datei auf diesem Computer gespeichert. '+extra,'Sichern und aufspielen','Ohne Sicherung');
   if(a<0)throw new Stop();if(a===0)return true;
-  if(await ask('Wirklich ohne Sicherung?','Die jetzige Firmware mit allen Schlüsseln und Einstellungen geht verloren.','Trotzdem überschreiben')!==0)throw new Stop();return false}
-async function failed(e){if(await ask('Sicherung fehlgeschlagen',(e.message||e)+'\n\nTrotzdem überschreiben? Die jetzige Firmware mit allen Schlüsseln und Einstellungen geht dann verloren.','Trotzdem überschreiben')!==0)throw new Stop()}
+  if(await ask('Wirklich ohne Sicherung?','Die jetzige Firmware geht verloren. Bei Meshtastic oder MeshCore betrifft das auch alle Schlüssel und Einstellungen.','Trotzdem überschreiben')!==0)throw new Stop();return false}
+async function failed(e){if(await ask('Sicherung fehlgeschlagen',(e.message||e)+'\n\nTrotzdem überschreiben? Die jetzige Firmware geht dann verloren. Bei Meshtastic oder MeshCore betrifft das auch alle Schlüssel und Einstellungen.','Trotzdem überschreiben')!==0)throw new Stop()}
 /** Speichert und prueft die Datei. Ohne Dateidialog des Browsers bestaetigt der Nutzer den Download selbst. */
 async function store(name,data){
   if('showSaveFilePicker' in window){
@@ -62,14 +62,15 @@ async function open(port){say('Verbinde …');const t=new Transport(port,false),
 $('go').onclick=()=>busy(async()=>{
   const port=await pick(),v3=port.getInfo().usbVendorId===0x10c4,img=await load(v3?'v3':'v4');if(!esp32ok(img))throw new Error('Die Firmware-Datei ist beschädigt.');
   const save=await wantBackup('Das Auslesen dauert etwa '+(v3?'2 bis 4':'2 bis 6')+' Minuten.');
-  let c=await open(port);
+  let c=await open(port),keep=false;
   try{
     if(c.size!==(v3?8:16)<<20)throw new Error('Das Gerät hat '+(c.size>>20)+' MB Speicher. Das passt nicht zum Heltec '+(v3?'V3':'V4')+'. Es wurde nichts geändert.');
     if(save)try{const d=await readAll(c.l,c.size,p=>pct('Sichere …',p));await store('Heltec-'+(v3?'V3':'V4')+'_'+stamp()+'_'+kind(d)+'.bin',d)}
       catch(e){await failed(e);try{await c.t.disconnect()}catch(x){}c=await open(port)}
-    await writeAll(c.l,img,p=>pct('Schreibe … Bitte nicht abziehen.',p));await c.l.after('hard_reset');
+    keep=await keeps(c.l,img);log('Einstellungen behalten: '+(keep?'ja':'nein')+'\n');
+    await writeAll(c.l,img,p=>pct('Schreibe … Bitte nicht abziehen.',p),keep);await c.l.after('hard_reset');
   }finally{try{await c.t.disconnect()}catch(e){}}
-  return 'Fertig. Das Display zeigt jetzt „Coretastic“ und eine PIN. Bleibt es dunkel, einmal RST drücken.'});
+  return 'Fertig. '+(keep?'PIN, Kopplung und Einstellungen sind geblieben.':'Das Display zeigt jetzt „Coretastic“ und eine PIN.')+' Bleibt es dunkel, einmal RST drücken.'});
 $('back').onclick=()=>$('file').click();
 $('file').onchange=()=>{const f=$('file').files[0];$('file').value='';if(!f)return;busy(async()=>{
   const img=new Uint8Array(await f.arrayBuffer());if(!esp32ok(img))throw new Error('Das ist keine vollständige Sicherung eines V3 oder V4.');

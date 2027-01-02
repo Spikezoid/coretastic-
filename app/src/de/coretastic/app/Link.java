@@ -165,7 +165,7 @@ final class Link {
             h.removeCallbacks(connEnd); ready = true;
             String n = g.getDevice().getName();
             l.onState("Verbunden mit " + (n == null ? "Heltec" : n), true);
-            send("hist"); send("status");
+            send("app " + Proto.PROTO); send("hist"); send("status");
         } }); }
         @Override public void onCharacteristicWrite(final BluetoothGatt g, BluetoothGattCharacteristic c, int st) { h.post(new Runnable() { public void run() { if (g == gatt) { busy = false; pump(); } } }); }
         @Override public void onCharacteristicChanged(final BluetoothGatt g, BluetoothGattCharacteristic c) {

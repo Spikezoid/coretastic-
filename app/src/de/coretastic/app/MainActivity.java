@@ -29,7 +29,7 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
     private final HashMap<Integer, Row> waiting = new HashMap<Integer, Row>(); private SharedPreferences prefs;
     private TextView state; private Button btn; private Flasher flasher; private ScrollView flash; private TextView flashMsg; private ProgressBar flashBar; private Button flashBtn;
     private Button[] tabs = new Button[4]; private int tab = 0;
-    private ListView list; private ScrollView radio; private TextView empty; private LinearLayout stats; private Button[] modes = new Button[3];
+    private ListView list; private ScrollView radio; private TextView empty; private LinearLayout stats; private Button[] modes = new Button[3]; private Button offBtn; private String conn = "";
     private final ArrayList<Row> msgs = new ArrayList<Row>(), all = new ArrayList<Row>();
     private final HashMap<String, Row> byKey = new HashMap<String, Row>();
     private final HashMap<String, String> names = new HashMap<String, String>();
@@ -105,13 +105,16 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
         LinearLayout.LayoutParams zp = new LinearLayout.LayoutParams(-1, dp(48)); zp.topMargin = dp(12); rl.addView(z, zp);
         Button nb = button("Meinen Namen ändern"); nb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { askName(false); } });
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, dp(48)); np.topMargin = dp(8); rl.addView(nb, np);
+        offBtn = button("Heltec ausschalten"); offBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            ask("Heltec ausschalten?", "Er hört und sendet dann nichts mehr. Die gemerkten Pakete auf dem Heltec gehen verloren.\n\nEinschalten geht nur am Gerät: " + KEY, new String[]{"Ausschalten"}, new Flasher.Answer() { public void pick(int i) { if (i == 0) link.send("off"); } }); } });
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(-1, dp(48)); op.topMargin = dp(8); rl.addView(offBtn, op);
         TextView hint = tv("Coretastic hält die in der EU erlaubten 10 % Sendezeit für beide Netze zusammen ein.", 14, MUT, false); hint.setPadding(0, dp(16), 0, 0); rl.addView(hint);
         TextView ind = tv("Unabhängiges Projekt, nicht mit Meshtastic oder MeshCore verbunden.", 14, MUT, false); ind.setPadding(0, dp(8), 0, 0); rl.addView(ind);
         radio.addView(rl); body.addView(radio);
         flash = new ScrollView(this); LinearLayout fl = new LinearLayout(this); fl.setOrientation(LinearLayout.VERTICAL); fl.setPadding(dp(16), dp(4), dp(16), dp(24));
         fl.addView(tv("Firmware aufspielen", 18, INK, true));
         TextView ft = tv("1. Heltec V3 oder V4 per USB-Datenkabel an dieses Handy anschließen.\n2. Auf „Aufspielen“ tippen und den USB-Zugriff erlauben.\n3. Kabel bis zum Schluss stecken lassen.", 16, INK, false); ft.setLineSpacing(dp(4), 1); ft.setPadding(0, dp(10), 0, dp(12)); fl.addView(ft);
-        fl.addView(tv("Ersetzt die bisherige Firmware samt Schlüsseln und Einstellungen. Die App bietet vorher eine Sicherung an.", 15, CMT, false));
+        fl.addView(tv("Ersetzt Meshtastic oder MeshCore samt Schlüsseln und Einstellungen. Ist schon Coretastic drauf, bleiben PIN, Kopplung und Einstellungen erhalten. Die App bietet vorher eine Sicherung an.", 15, CMT, false));
         flashBtn = button("Aufspielen"); mark(flashBtn, true); flashBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (link.active()) link.stop(); flasher.start(null); } });
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-1, dp(52)); fp.topMargin = dp(16); fl.addView(flashBtn, fp);
         flashBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); flashBar.setVisibility(View.INVISIBLE); fl.addView(flashBar, new LinearLayout.LayoutParams(-1, dp(28)));
@@ -221,11 +224,13 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
     }
     ArrayList<Row> cur() { return tab == 0 ? msgs : all; }
 
-    @Override public void onState(String s, boolean c) { state.setText(s); state.setTextColor(c ? CMC : MUT); btn.setText(link.active() ? "Trennen" : "Verbinden"); if (!c) { noStats(); nodeId = -1; for (Row r : waiting.values()) r.sent = "unklar, Verbindung getrennt"; waiting.clear(); } edited(); refresh(); }
+    static final String KEY = "Taste PRG oder USER kurz drücken.";
+    @Override public void onState(String s, boolean c) { conn = s; state.setText(s); state.setTextColor(c ? CMC : MUT); btn.setText(link.active() ? "Trennen" : "Verbinden"); if (!c) { noStats(); nodeId = -1; for (Row r : waiting.values()) r.sent = "unklar, Verbindung getrennt"; waiting.clear(); } edited(); refresh(); }
 
     @Override public void onFrame(byte[] f) {
         if (f[0] == 'S') { try { status(new JSONObject(new String(f, 1, f.length - 1, StandardCharsets.UTF_8))); } catch (Exception ignored) { } return; }
         if (f[0] == 'R' && f.length >= 3) { result(f[1] & 255, f[2] & 255); return; }
+        if (f[0] == 'O') { link.stop(); onState("Heltec ist aus. Einschalten: " + KEY, false); return; }
         if (f[0] != 'P' || f.length < 13) return;
         int uid = (f[8] & 255) << 24 | (f[9] & 255) << 16 | (f[10] & 255) << 8 | (f[11] & 255);
         if (!seen.add(uid)) return;                       // schon ueber den Verlauf bekommen
@@ -245,19 +250,25 @@ public final class MainActivity extends Activity implements Link.Listener, Flash
     }
     static void insert(ArrayList<Row> l, Row r) { int i = 0; while (i < l.size() && l.get(i).time > r.time) i++; l.add(i, r); }
 
-    void noStats() { stats.removeAllViews(); stats.addView(tv("Messwerte erscheinen, sobald der Heltec verbunden ist.", 15, MUT, false)); for (Button b : modes) { mark(b, false); b.setEnabled(false); b.setAlpha(.5f); } }
+    void noStats() { stats.removeAllViews(); stats.addView(tv("Messwerte erscheinen, sobald der Heltec verbunden ist.", 15, MUT, false)); for (Button b : modes) { mark(b, false); b.setEnabled(false); b.setAlpha(.5f); } offBtn.setVisibility(View.GONE); }
 
     void status(JSONObject j) throws Exception {
         int mode = j.getInt("mode"); int[] mv = {3, 1, 2};
         for (int i = 0; i < 3; i++) { modes[i].setEnabled(true); modes[i].setAlpha(1); mark(modes[i], mv[i] == mode); }
         hw = j.optInt("hw", 43); long id = j.optLong("id", -1); if (id != nodeId) { nodeId = id; edited(); }
         stats.removeAllViews();
+        int proto = j.optInt("proto", 0); offBtn.setVisibility(proto >= 1 ? View.VISIBLE : View.GONE);
+        String old = Proto.versions(proto); if (old != null) stats.addView(tv(old, 16, CMT, true));
+        int pct = j.optInt("pct", -1); boolean usb = j.optInt("usb", -1) == 1;
+        state.setText(conn + (pct < 0 ? "" : " · Akku " + pct + " %"));
         int rad = j.getInt("radio");
         if (rad != 1) stats.addView(tv(rad == 0 ? "Funkchip startet …" : "Funkchip meldet Fehler " + rad, 16, CMT, true));
         LinearLayout g = card(0xFFB7C4CB, "Wechsel");
         line(g, "Beide Netze geprüft in", String.format(Locale.GERMANY, "%.0f ms", j.getDouble("cyc")));
         long up = j.getLong("up"); line(g, "Heltec läuft seit", up / 3600 + " h " + (up / 60 % 60) + " min");
         line(g, "Funkfehler", "" + j.getLong("err"));
+        if (j.has("v")) line(g, "Firmware", j.getString("v"));
+        if (j.has("pct")) line(g, "Akku", pct < 0 ? "nicht gefunden" : String.format(Locale.GERMANY, "%d %% (%.2f V)%s", pct, j.optInt("bat") / 1000.0, usb ? ", am USB" : ""));
         if (j.has("sent")) { line(g, "Gesendet", "" + j.getLong("sent")); line(g, "Sendezeit in 60 min", String.format(Locale.GERMANY, "%.1f von 360 s", j.getLong("air") / 1000.0)); }
         JSONArray n = j.getJSONArray("n");
         for (int i = 0; i < 2; i++) {

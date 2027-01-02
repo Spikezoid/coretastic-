@@ -7,3 +7,4 @@ build/
 .gradle/
 flasher/*.bin
 flasher/*.uf2
+__pycache__/

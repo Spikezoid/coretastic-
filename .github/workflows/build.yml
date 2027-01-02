@@ -1,6 +1,6 @@
 name: Firmware bauen und Web-Flasher veroeffentlichen
 on:
-  push: { branches: [main, v0.3], paths: ['firmware/**', 'flasher/**', '.github/workflows/build.yml'] }
+  push: { branches: [main, v0.4], paths: ['firmware/**', 'flasher/**', '.github/workflows/build.yml'] }
   workflow_dispatch:
 permissions: { contents: read, pages: write, id-token: write }
 concurrency: { group: pages, cancel-in-progress: true }
@@ -15,7 +15,8 @@ jobs:
       - uses: actions/cache@v4
         with: { path: ~/.platformio, key: "pio-${{ hashFiles('firmware/platformio.ini') }}", restore-keys: pio- }
       - name: Logik testen
-        run: g++ -std=c++17 -O2 -o /tmp/t firmware/test/test_scan.cpp && /tmp/t
+        run: |
+          for t in scan text; do g++ -std=c++17 -O2 -o /tmp/t firmware/test/test_$t.cpp && /tmp/t || exit 1; done
       - run: pip install platformio "esptool<5"
       - run: pio run -d firmware
       - name: Dateien zusammenfuegen

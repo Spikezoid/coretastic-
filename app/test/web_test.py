@@ -2,8 +2,11 @@
 import asyncio,base64,os,subprocess,sys,random
 from playwright.async_api import async_playwright
 R=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-old=random.Random(4).randbytes(3000000);open('/tmp/old.bin','wb').write(old)
+old=bytearray(random.Random(4).randbytes(3000000))
 t=bytearray(b'\xff'*900000);t[0x10000:0x60000]=random.Random(5).randbytes(0x50000);t[0]=0xE9;t[12]=9;t[13]=0;t[0x8000:0x8002]=b'\xaa\x50'
+KEEP='neu' not in sys.argv                       # ohne 'neu': Update von Coretastic, PIN und Kopplung muessen bleiben
+if KEEP: old[0x8000:0x9000]=t[0x8000:0x9000];old[0x9100:0x910B]=b'coretastic\0'
+open('/tmp/old.bin','wb').write(old)
 F=R+'/flasher/';open(F+'coretastic-v3.bin','wb').write(t);open(F+'firmware.json','w').write('{"version":"test","v3":"coretastic-v3.bin"}')
 JS='''const mk=()=>({opened:0,getInfo:()=>({usbVendorId:0x10c4,usbProductId:0xea60}),async open(){await window.pyOpen();const me=this;window.push=null;
  this.readable=new ReadableStream({start(c){window.push=s=>{try{c.enqueue(Uint8Array.from(atob(s),x=>x.charCodeAt(0)))}catch(e){}}}});
@@ -35,6 +38,8 @@ async def main():
         except Exception: pass
     rom.wait();srv.kill()
     x=open('/tmp/web_bak.bin','rb').read();assert len(x)==8<<20 and x[:len(old)]==old,'Sicherung falsch'
-    assert open('/tmp/web_o.bin','rb').read()[:len(t)]==t,'Inhalt falsch';print('Web-Flasher-Test bestanden')
+    want=t[:]
+    if KEEP: want[0x9000:0xE000]=old[0x9000:0xE000]
+    assert open('/tmp/web_o.bin','rb').read()[:len(t)]==want,'Inhalt falsch';print('Web-Flasher-Test bestanden')
     os.remove(F+'coretastic-v3.bin');os.remove(F+'firmware.json')
 asyncio.run(main())

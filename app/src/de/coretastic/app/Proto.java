@@ -14,6 +14,14 @@ import javax.crypto.spec.SecretKeySpec;
 /** Liest Pakete beider Netze. Nur oeffentliche Kanaele mit den allgemein bekannten Standardschluesseln. */
 public final class Proto {
     public static final int MC = 0, MT = 1;
+    /** Nummer des Bluetooth-Protokolls dieser App. Firmware 0.3 nennt keine (= 0). */
+    public static final int PROTO = 1;
+    /** Hinweis, wenn App und Firmware mehr als eine Nummer auseinanderliegen, sonst null. */
+    public static String versions(int firmware) {
+        if (firmware > PROTO + 1) return "Die Firmware ist neuer als diese App. Bitte die App aktualisieren.";
+        if (firmware < PROTO - 1) return "Die Firmware ist zu alt für diese App. Bitte unter „Flashen“ erneuern.";
+        return null;
+    }
     static final byte[] MC_KEY = hex("8b3387e9c5cdea6ac9e5edbaa115cd72");
     static final byte[] MT_KEY = hex("d4f1bb3a20290759f0bcffabcf4e6901");
 

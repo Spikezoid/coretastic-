@@ -1,6 +1,6 @@
 name: Android-App bauen
 on:
-  push: { branches: [main, v0.3], paths: ['app/**', 'settings.gradle', '.github/workflows/app.yml'] }
+  push: { branches: [main, v0.4], paths: ['app/**', 'settings.gradle', '.github/workflows/app.yml'] }
   workflow_dispatch:
 permissions: { contents: write }
 jobs:

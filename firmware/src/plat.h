@@ -43,7 +43,9 @@ uint32_t platRandom();
 uint64_t platMac();
 bool platLoad(const char *key, void *d, size_t n);  // false = nicht vorhanden
 void platSave(const char *key, const void *d, size_t n);
-void platDisplay(const char *const *line, int n);   // n Zeilen, je max. 21 Zeichen
+void platDisplay(const char *const *line, int n);   // n Zeilen, je max. 21 Zeichen (Latin-1)
+int platBattery(int &usb);                          // Millivolt; usb: 1 = Strom ueber USB, 0 = nein, -1 = nicht messbar
+void platOff();                                     // Tiefschlaf, nur die Taste weckt. Kehrt nicht zurueck
 
 #define UUID_SVC "c07e7a57-1c00-4b1e-9e5d-c0de00000001"
 #define UUID_TX  "c07e7a57-1c00-4b1e-9e5d-c0de00000002"
