@@ -12,6 +12,7 @@ Coretastic verbindet dein Handy per Bluetooth mit einem Heltec V3, V4 oder T114 
 • Alle empfangenen Pakete mit Signalstärke und Anzahl der Sprünge
 • Messwerte zum schnellen Wechsel zwischen beiden Netzen
 • Nachrichten in die öffentlichen Kanäle beider Netze schreiben
+• Akkustand des Heltec sehen und ihn ausschalten
 • Firmware vom Handy per USB aufspielen, mit vorheriger Sicherung der alten
 
 Dies ist eine frühe Testversion. Private Nachrichten sind noch nicht möglich.
